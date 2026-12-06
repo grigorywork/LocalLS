@@ -302,7 +302,7 @@ final class EmbeddedSftpServer implements AutoCloseable {
                     else EmbeddedSftpServer.this.received(target,session);
                 }
             });
-            ssh.setSubsystemFactories(java.util.Arrays.asList(factory,new StatusSubsystem(()->telemetry.get()),new StatusSubsystem(()->telemetry.get(),"localls-status-v2"),new StatusSubsystem(()->telemetry.get(),"localls-status-v3")));
+            ssh.setSubsystemFactories(java.util.Arrays.asList(factory,new StatusSubsystem(()->telemetry.get()),new StatusSubsystem(()->telemetry.get(),"localls-status-v2"),new StatusSubsystem(()->telemetry.get(),"localls-status-v3"),new StatusSubsystem(()->telemetry.get(),StatusSubsystem.FILE_BATCH)));
             CoreModuleProperties.AUTH_TIMEOUT.set(ssh,Duration.ofSeconds(20));
             CoreModuleProperties.IDLE_TIMEOUT.set(ssh,Duration.ofMinutes(5));
             CoreModuleProperties.MAX_AUTH_REQUESTS.set(ssh,3);

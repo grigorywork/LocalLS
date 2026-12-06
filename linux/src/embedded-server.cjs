@@ -94,6 +94,12 @@ class EmbeddedServer extends EventEmitter {
           this.emit('update');
         }, full => this.expand(full, meta.id)));
         session.on('subsystem', (accept, reject, info) => {
+          if (info.name === 'localls-file-batch-v1') {
+            const channel = accept();
+            channel.exit(0);
+            channel.end();
+            return;
+          }
           if (!['localls-status-v1','localls-status-v2','localls-status-v3'].includes(info.name)) return reject();
           const channel = accept(), metrics = this.telemetry();
           const fields = [info.name, metrics.battery, metrics.free, metrics.total, metrics.uptime];

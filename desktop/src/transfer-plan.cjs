@@ -83,7 +83,7 @@ async function planBatch({trees, sftp, canonical, reserved, binding}) {
     return [{direction: 'upload', local: archive.file, remote, label: path.posix.basename(remote), overwrite: false, binding, sourceSnapshot: sourceSnapshot(archive.file), batch: {count: archive.count, total: archive.total, sources: entries.map(item => item.name)}}];
   } catch { return null; }
 }
-async function planUpload({files, folder, sftp, binding, allowed, confirmOverwrite, batchSmall = true}) {
+async function planUpload({files, folder, sftp, binding, allowed, confirmOverwrite, batchSmall = false}) {
   const step = budget(), trees = [], selected = [...new Map([...new Set(files)].map(p => { if (typeof p !== 'string' || p.length > 4096 || p.includes('\0')) throw new Error('BAD_FILES'); const st = fs.lstatSync(p); if (st.isSymbolicLink()) throw new Error('COPY_LINK'); const item = {path: allowed(p), directory: st.isDirectory()}; return [item.path, item]; })).values()];
   const roots = selected.filter(a => !selected.some(b => b !== a && b.directory && path.relative(b.path, a.path) !== '..' && !path.relative(b.path, a.path).startsWith('..' + path.sep) && !path.isAbsolute(path.relative(b.path, a.path))));
   async function scan(file, relative, depth, tree) {

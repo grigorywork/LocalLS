@@ -105,6 +105,36 @@ class Server extends EventEmitter {
   }
   disconnect() { if (this.client) this.client.end(); this.client = null; this.sftp = null; this.statsOpening = null; }
   requireSftp() { if (!this.sftp) throw new Error('NOT_CONNECTED'); return this.sftp; }
+  supportsBatchUploads() {
+    const client = this.client;
+    if (!client || !this.sftp) return Promise.resolve(false);
+    if (this.batchCapability?.client === client) return this.batchCapability.result;
+    const result = new Promise(resolve => {
+      const finish = supported => {
+        clearTimeout(timer);
+        client.removeListener('close', closed);
+        resolve(supported && this.client === client);
+      };
+      const closed = () => finish(false);
+      const timer = setTimeout(closed, 1500);
+      client.once('close', closed);
+      try {
+        client.subsys('localls-file-batch-v1', (error, channel) => {
+          if (channel) {
+            channel.on('error', () => {});
+            channel.resume();
+            channel.stderr?.resume();
+            channel.close();
+          }
+          finish(!error && Boolean(channel));
+        });
+      } catch {
+        finish(false);
+      }
+    });
+    this.batchCapability = {client, result};
+    return result;
+  }
   async list(folder) {
     const s = this.requireSftp(); const resolved = await call(s, 'realpath', remotePath(folder));
     const entries = await call(s, 'readdir', resolved);
@@ -201,9 +231,23 @@ class Transfers extends EventEmitter {
     this.beforeEnqueue?.([...this.items, ...jobs]);
     this.items.push(...jobs); this.publish(); this.drain(); return jobs.map(j => j.id);
   }
+  restore(journal) {
+    const entries = Array.isArray(journal) ? journal.filter(job => job && ['completed','failed','cancelled','running','queued'].includes(job.state)) : [];
+    const interrupted = job => ['running','queued'].includes(job.state);
+    const unfinished = entries.filter(interrupted).slice(-1000);
+    const recovered = entries.filter(job => job.state === 'failed' && job.recovered);
+    const capacity = 1000 - unfinished.length;
+    const pending = new Set([...unfinished, ...(capacity ? recovered.slice(-capacity) : [])]);
+    const history = new Set(entries.filter(job => !interrupted(job) && !pending.has(job)).slice(-(1200 - pending.size)));
+    this.items = entries.filter(job => pending.has(job) || history.has(job)).map(job => pending.has(job)
+      ? {...job, state:'failed', speed:0, error:t('Не завершено. Подключись к тому же серверу и нажми «Повторить».'), recovered:true}
+      : job);
+  }
   snapshot() {
-    const active = this.items.filter(j => ['running','queued'].includes(j.state)).slice(0,100), finished = this.items.filter(j => !['running','queued'].includes(j.state)).slice(-100);
-    return [...active, ...finished].map(({controller, ...j}) => ({...j}));
+    const active = this.items.filter(j => ['running','queued'].includes(j.state)).slice(0,100);
+    const recovered = this.items.filter(j => j.state === 'failed' && j.recovered);
+    const finished = this.items.filter(j => !['running','queued'].includes(j.state) && !(j.state === 'failed' && j.recovered)).slice(-100);
+    return [...active, ...recovered, ...finished].map(({controller, ...j}) => ({...j}));
   }
   summary(){return queueEstimate(this.items,this.queueRate.snapshot(),this.clearing);}
   publish() { this.emit('update', this.snapshot()); this.emit('traffic', {...this.traffic.snapshot(), pending: this.items.filter(j => ['running','queued'].includes(j.state)).length,queue:this.summary()}); }
@@ -268,12 +312,18 @@ class Transfers extends EventEmitter {
         localHandle = await fs.promises.open(temp, 'wx', 0o600);
         await downloadData(s,j.remote,localHandle,j.total,signal,progress);
         await localHandle.close();localHandle = null;
-        // Hard-link gives an atomic commit which never overwrites an existing destination.
-        if (j.controller.signal.aborted) throw Object.assign(new Error('CANCELLED'),{name:'AbortError'});
         if (j.bytes !== j.total) throw new Error('SOURCE_CHANGED');
-        guards.verifyDestination(j);
         const current=await call(s,'lstat',j.remote);if(!current.isFile()||current.isSymbolicLink()||current.size!==stat.size||current.mtime!==stat.mtime)throw new Error('SOURCE_CHANGED');
-        try { await fs.promises.link(temp, j.local); } catch(e) { if(!['EPERM','ENOTSUP','EOPNOTSUPP'].includes(e.code))throw e; await fs.promises.copyFile(temp,j.local,fs.constants.COPYFILE_EXCL); }
+        guards.verifyDestination(j);
+        if (signal.aborted) throw Object.assign(new Error('CANCELLED'),{name:'AbortError'});
+        // Hard-link gives an atomic commit which never overwrites an existing destination.
+        try { await fs.promises.link(temp, j.local); }
+        catch (error) {
+          if (!['EPERM','ENOTSUP','EOPNOTSUPP'].includes(error.code)) throw error;
+          guards.verifyDestination(j);
+          if (signal.aborted) throw Object.assign(new Error('CANCELLED'),{name:'AbortError'});
+          await fs.promises.copyFile(temp,j.local,fs.constants.COPYFILE_EXCL);
+        }
         await fs.promises.unlink(temp); temp=null;
       } else if (j.direction === 'upload') {
         const stat = await fs.promises.stat(j.local); if (!stat.isFile()) throw new Error('FILES_ONLY'); j.total = stat.size;

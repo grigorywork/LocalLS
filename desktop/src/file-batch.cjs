@@ -285,14 +285,16 @@ async function extractArchive(archive, root) {
 
 function duplicate(base, n) { const ext = path.extname(base); return base.slice(0, base.length - ext.length) + ' (' + n + ')' + ext; }
 
-// Leftovers from a crash or a cancelled queue item are removed on startup.
-async function cleanupStale(directory = os.tmpdir(), maxAge = 6 * 60 * 60 * 1000) {
+// Remove abandoned archives while keeping those referenced by retryable jobs.
+async function cleanupStale(directory = os.tmpdir(), maxAge = 6 * 60 * 60 * 1000, retained = []) {
+  const keep = new Set(retained.filter(file => typeof file === 'string').map(file => path.resolve(file)));
   let names = [];
   try { names = await fs.promises.readdir(directory); } catch { return 0; }
   let removed = 0;
   for (const name of names) {
     if (!/^localls-batch-[0-9a-f-]{36}\.zip$/.test(name)) continue;
     const file = path.join(directory, name);
+    if (keep.has(path.resolve(file))) continue;
     try { if (Date.now() - (await fs.promises.lstat(file)).mtimeMs > maxAge) { await fs.promises.unlink(file); removed++; } } catch {}
   }
   return removed;

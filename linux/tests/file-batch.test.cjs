@@ -113,7 +113,7 @@ test('the upload planner sends many small files as a single archive job', async 
     const one = path.join(box.source, 'one.txt'), two = path.join(box.source, 'two.txt');
     fs.writeFileSync(one, 'one'); fs.writeFileSync(two, 'two');
     const {planUpload} = require('../src/transfer-plan.cjs');
-    const jobs = await planUpload({files: [one, two], folder: '/dest', sftp: sftpStub(), binding: 'b', allowed: value => value, confirmOverwrite: async () => true});
+    const jobs = await planUpload({files: [one, two], folder: '/dest', batchSmall: true, sftp: sftpStub(), binding: 'b', allowed: value => value, confirmOverwrite: async () => true});
     assert.equal(jobs.length, 1);
     assert.equal(jobs[0].direction, 'upload');
     assert.equal(jobs[0].batch.count, 2);
@@ -133,7 +133,7 @@ test('the planner falls back to separate files when a destination already exists
     const one = path.join(box.source, 'one.txt'), two = path.join(box.source, 'two.txt');
     fs.writeFileSync(one, 'one'); fs.writeFileSync(two, 'two');
     const {planUpload} = require('../src/transfer-plan.cjs');
-    const jobs = await planUpload({files: [one, two], folder: '/dest', sftp: sftpStub(new Set(['one.txt'])), binding: 'b', allowed: value => value, confirmOverwrite: async () => true});
+    const jobs = await planUpload({files: [one, two], folder: '/dest', batchSmall: true, sftp: sftpStub(new Set(['one.txt'])), binding: 'b', allowed: value => value, confirmOverwrite: async () => true});
     assert.equal(jobs.length, 2);
     assert.equal(jobs.every(job => !job.batch), true);
   } finally { box.close(); }
@@ -153,6 +153,7 @@ test('the LocalLS receiver expands a published batch and removes the archive', a
   try {
     const code = f.server.invite('127.0.0.1');
     await client.connect({...code, folder: '/'}, {method: 'key', privateKey: f.identity.privateKey}, code.pin);
+    assert.equal(await client.supportsBatchUploads(), true);
     fs.writeFileSync(path.join(box.source, 'one.txt'), 'один');
     fs.writeFileSync(path.join(box.source, 'two.txt'), 'два');
     const archive = await batch.createArchive([
@@ -168,4 +169,57 @@ test('the LocalLS receiver expands a published batch and removes the archive', a
     assert.equal(fs.readFileSync(path.join(f.root, 'two.txt'), 'utf8'), 'два');
     assert.equal(fs.existsSync(path.join(f.root, name)), false);
   } finally { client.disconnect(); await f.close(); box.close(); }
+});
+
+test('recovery retains an interrupted job and its archive despite newer history', async () => {
+  const box = workspace();
+  try {
+    const input = path.join(box.source, 'one.txt');
+    fs.writeFileSync(input, 'one');
+    const entries = [{path: input, name: 'one.txt'}];
+    const pending = await batch.createArchive(entries, {directory: box.base});
+    const abandoned = await batch.createArchive(entries, {directory: box.base});
+    const old = new Date(Date.now() - 24 * 60 * 60 * 1000);
+    for (const archive of [pending, abandoned]) fs.utimesSync(archive.file, old, old);
+    const queue = new (require('../src/core.cjs').Transfers)(new Server());
+    queue.restore([
+      {id: 'interrupted', state: 'running', local: pending.file, batch: {count: 1}, binding: 'trusted'},
+      ...Array.from({length: 1200}, (_, id) => ({id, state: 'cancelled'})),
+    ]);
+    const recovered = queue.items.find(job => job.id === 'interrupted');
+    assert.equal(recovered.state, 'failed');
+    assert.equal(recovered.binding, 'trusted');
+    assert.equal(await batch.cleanupStale(box.base, undefined, [recovered.local]), 1);
+    assert.ok(fs.existsSync(pending.file));
+    assert.ok(!fs.existsSync(abandoned.file));
+  } finally { box.close(); }
+});
+
+test('an SFTP v3 server without the batch subsystem receives the original files', async () => {
+  const box = workspace();
+  const legacy = await require('./fixture.cjs').fixture();
+  const client = new Server();
+  try {
+    await client.connect(legacy.profile, legacy.password, legacy.fingerprint);
+    const batchSmall = await client.supportsBatchUploads();
+    assert.equal(batchSmall, false);
+    const names = ['one.txt', 'two.txt'];
+    const files = names.map(name => {
+      const file = path.join(box.source, name);
+      fs.writeFileSync(file, name);
+      return file;
+    });
+    const jobs = await require('../src/transfer-plan.cjs').planUpload({
+      files, folder: '/', sftp: client.sftp, batchSmall, allowed: file => file,
+      confirmOverwrite: async () => false,
+    });
+    const queue = new (require('../src/core.cjs').Transfers)(client);
+    const finished = new Promise(resolve => queue.on('active', active => { if (!active) resolve(); }));
+    queue.add(jobs);
+    await finished;
+    assert.equal(queue.items.length, 2);
+    assert.ok(queue.items.every(job => job.state === 'completed'));
+    for (const name of names) assert.equal(fs.readFileSync(path.join(legacy.root, name), 'utf8'), name);
+    assert.ok(!fs.readdirSync(legacy.root).some(batch.isBatchName));
+  } finally { client.disconnect(); await legacy.close(); box.close(); }
 });

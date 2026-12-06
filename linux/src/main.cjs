@@ -174,7 +174,7 @@ register('previewOpen',async arg=>{
  return previewStore.open({requestId:arg.requestId,name:label,remote:remotePath(arg.path),connect:signal=>previewConnection(p,auth,pin,signal),isCurrent:()=>server.client===client});
 });
 register('previewClose',arg=>previewStore?.close(arg?.requestId)||false);
-register('retry',id=>{server.requireSftp();const job=transfers.items.find(j=>j.id===id);if(!job||!['failed','cancelled'].includes(job.state)||!job.binding||job.binding!==transferBinding())throw new Error('RETRY_PROFILE');const existing=transfers.items.find(j=>j.retryOf===id&&['running','queued'].includes(j.state));if(existing)return [existing.id];const {controller,id:oldId,state:oldState,bytes:oldBytes,speed:oldSpeed,error:oldError,finished:oldFinished,started:oldStarted,...spec}=job;return transfers.add([{...spec,retryOf:id}]);});
+register('retry',id=>{server.requireSftp();const job=transfers.items.find(j=>j.id===id);if(!job||!['failed','cancelled'].includes(job.state)||!job.binding||job.binding!==transferBinding())throw new Error('RETRY_PROFILE');const existing=transfers.items.find(j=>j.retryOf===id&&['running','queued'].includes(j.state));if(existing)return [existing.id];const {controller,id:oldId,state:oldState,bytes:oldBytes,speed:oldSpeed,error:oldError,finished:oldFinished,started:oldStarted,recovered:oldRecovered,...spec}=job;return transfers.add([{...spec,retryOf:id}]);});
 
 register('trafficSnapshot',()=>({queue:transfers.summary(),client:transfers.traffic.snapshot(),server:hostServer.traffic.snapshot(),pending:transfers.items.filter(j=>['running','queued'].includes(j.state)).length}));
 register('state',view);
@@ -194,7 +194,10 @@ register('download',async arg=>{
 });
 register('upload',async arg=>{
  if(planning)throw new Error('BUSY');const files=arg?.files;if(!Array.isArray(files)||!files.length||files.length>1000)throw new Error('BAD_FILES');const sftp=server.requireSftp();planning=true;
- try{const jobs=await require('./transfer-plan.cjs').planUpload({files,folder:arg.folder,sftp,binding:transferBinding(),allowed:p=>attachments.has(p)?fs.realpathSync(p):allowedLocal(p),confirmOverwrite:label=>confirm(t('Заменить файл на сервере?'),label)});if(server.sftp!==sftp)throw new Error('NOT_CONNECTED');return transfers.add(jobs);}finally{planning=false;}
+ try{
+ const batchSmall=files.length>1&&await server.supportsBatchUploads();
+ if(server.sftp!==sftp)throw new Error('NOT_CONNECTED');
+ const jobs=await require('./transfer-plan.cjs').planUpload({files,folder:arg.folder,sftp,batchSmall,binding:transferBinding(),allowed:p=>attachments.has(p)?fs.realpathSync(p):allowedLocal(p),confirmOverwrite:label=>confirm(t('Заменить файл на сервере?'),label)});if(server.sftp!==sftp)throw new Error('NOT_CONNECTED');return transfers.add(jobs);}finally{planning=false;}
 });
 register('mkdir',async arg=>{await call(server.requireSftp(),'mkdir',path.posix.join(remotePath(arg.folder),name(arg.name)));return true;});
 register('rename',async arg=>{busy();const old=remotePath(arg.path),target=path.posix.join(path.posix.dirname(old),name(arg.name));const s=server.requireSftp();try{await call(s,'lstat',target);throw new Error('EXISTS');}catch(e){if(e.code!==2)throw e;}if(!await confirm(t('Переименовать?'),`${path.posix.basename(old)} → ${arg.name}`))return false;await call(s,'rename',old,target);return true;});
@@ -219,7 +222,9 @@ transfers.on('active',active=>{if(active)clientPower.acquire();else clientPower.
 server.on('closed',()=>{previewStore?.close();notify('connection',{connected:false});});
 if(!app.requestSingleInstanceLock())app.quit();else{
 app.on('second-instance',()=>{window?.show();window?.restore();window?.focus();});
-app.whenReady().then(()=>{app.setDesktopName("localls.desktop");require('./file-batch.cjs').cleanupStale().catch(()=>{});try{hostConfig=serverVault.readConfig(file('server.json'),{port:8022,user:'localls',root:path.join(app.getPath('userData'),'shared'),devices:[]});hostServer.restoreDevices(hostConfig.devices);}catch(error){hostConfigError=error.message;}const stored=read('settings.json',{});settings={...defaultSettings,...stored};setLanguage(settings.language);if(!Object.hasOwn(stored,'appearanceVersion')){settings.light=stored.theme?stored.theme!=='dark':false;settings.theme=stored.theme==='dark'?'violet':stored.theme||'violet';settings.appearanceVersion=2;}if(!Object.hasOwn(stored,'role'))settings.role=stored.profile?'client':'server';try{settings.profile=profile(settings.profile);effectiveProfile();}catch{settings={...defaultSettings};}localRoot=fs.realpathSync(fs.existsSync(app.getPath('downloads'))?app.getPath('downloads'):app.getPath('home'));transfers.items=read('history.json',[]).filter(j=>['completed','failed','cancelled','running','queued'].includes(j.state)).slice(-1200).map(j=>['running','queued'].includes(j.state)?{...j,state:'failed',speed:0,error:t('Не завершено. Подключись к тому же серверу и нажми «Повторить».'),recovered:true}:j);
+app.whenReady().then(()=>{app.setDesktopName("localls.desktop");try{hostConfig=serverVault.readConfig(file('server.json'),{port:8022,user:'localls',root:path.join(app.getPath('userData'),'shared'),devices:[]});hostServer.restoreDevices(hostConfig.devices);}catch(error){hostConfigError=error.message;}const stored=read('settings.json',{});settings={...defaultSettings,...stored};setLanguage(settings.language);if(!Object.hasOwn(stored,'appearanceVersion')){settings.light=stored.theme?stored.theme!=='dark':false;settings.theme=stored.theme==='dark'?'violet':stored.theme||'violet';settings.appearanceVersion=2;}if(!Object.hasOwn(stored,'role'))settings.role=stored.profile?'client':'server';try{settings.profile=profile(settings.profile);effectiveProfile();}catch{settings={...defaultSettings};}localRoot=fs.realpathSync(fs.existsSync(app.getPath('downloads'))?app.getPath('downloads'):app.getPath('home'));transfers.restore(read('history.json',[]));
+const retainedArchives=transfers.items.filter(job=>job.batch&&job.state!=='completed').map(job=>job.local);
+require('./file-batch.cjs').cleanupStale(undefined,undefined,retainedArchives).catch(()=>{});
 nativeTheme.themeSource=settings.light?'light':'dark';
 try{previewStore=new FilePreview(file('preview-cache'));}catch{}
 protocol.handle('localls-preview',request=>previewStore?.response(request)||new Response(null,{status:404}));
