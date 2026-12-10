@@ -21,7 +21,7 @@ async function build(){
  const unpacked=path.join(output,'win-unpacked');checkUnpacked(unpacked,root);writeInstallerInputs(unpacked,root);
  const {getMakeNsisPath}=require('app-builder-lib/out/toolsets/windows'),{nsisEscapeString}=require('app-builder-lib/out/targets/nsis/nsisScriptGenerator');
  const compiler=await getMakeNsisPath(pkg.build.toolsets?.nsis,pkg.build.nsis.customNsisBinary),quote=s=>'"'+nsisEscapeString(s)+'"';
- const installer=path.join(output,pkg.build.nsis.artifactName),icon=path.join(root,pkg.build.win.icon);
+ const installer=path.join(output,pkg.build.nsis.artifactName.replace('${version}',pkg.version)),icon=path.join(root,pkg.build.win.icon);
  const args=['-WX','-INPUTCHARSET','UTF8','-DPROJECT_DIR='+nsisEscapeString(root),'-DVERSION='+pkg.version,'-DMUI_ICON='+nsisEscapeString(icon),'-DMUI_UNICON='+nsisEscapeString(icon),'-XUnicode true','-XVIProductVersion '+pkg.version+'.0','-XOutFile '+quote(installer)];
  for(const [key,value] of Object.entries({ProductName:pkg.build.productName,CompanyName:pkg.author,FileDescription:'LocalLS client and server setup',FileVersion:pkg.version,ProductVersion:pkg.version,LegalCopyright:pkg.author}))args.push('-XVIAddVersionKey /LANG=1033 '+quote(key)+' '+quote(value));
  args.push(path.join(root,'tools/installer.nsi'));

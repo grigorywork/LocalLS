@@ -49,7 +49,7 @@
       "perMachine": false,
       "allowToChangeInstallationDirectory": true,
       "createDesktopShortcut": true,
-      "artifactName": "LocalLS-1.43-Windows-x64-Setup.exe",
+      "artifactName": "LocalLS-${version}-Windows-x64-Setup.exe",
       "script": "tools/installer.nsi",
       "warningsAsErrors": false
     },
