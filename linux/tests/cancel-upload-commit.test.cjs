@@ -101,3 +101,55 @@ test('a legacy overwrite retries after the connection drops while moving the ori
   fs.rmSync(local,{recursive:true,force:true});
  }
 });
+
+test('a committed download stays complete when staging-file cleanup must be retried', async () => {
+ const {f,server,local}=await connect();
+ const unlink=fs.promises.unlink;
+ const name='committed-download.bin', destination=path.join(local,name);
+ let attempts=0;
+ try {
+  const bytes=Buffer.alloc(8192,42);
+  fs.writeFileSync(path.join(f.root,name),bytes);
+  fs.promises.unlink=async file=>{
+   if(path.dirname(file)===local&&file.endsWith('.part')&&++attempts===1)throw Object.assign(new Error('busy'),{code:'EBUSY'});
+   return unlink(file);
+  };
+  const queue=new Transfers(server), finished=idle(queue);
+  queue.add([{direction:'download',local:destination,remote:'/'+name}]);
+  await bounded(finished);
+  assert.equal(queue.items[0].state,'completed');
+  assert.deepEqual(fs.readFileSync(destination),bytes);
+  assert.deepEqual(fs.readdirSync(local),[name]);
+ } finally {
+  fs.promises.unlink=unlink;
+  server.disconnect();
+  await f.close();
+  fs.rmSync(local,{recursive:true,force:true});
+ }
+});
+
+for (const direction of ['upload','download']) {
+ test('retry of a recovered '+direction+' removes the interrupted staging file', async () => {
+  const {f,server,local}=await connect();
+  const id='b854116e-2cc7-442c-a5ec-f894ac2a36c7', name='restart.bin', remote='/'+name;
+  const localFile=path.join(local,name), remoteFile=path.join(f.root,name);
+  const staging=path.join(direction==='upload'?f.root:local,'.localls-'+id+'.part');
+  try {
+   const raw=Buffer.alloc(8192,75);
+   fs.writeFileSync(direction==='upload'?localFile:remoteFile,raw);
+   fs.writeFileSync(staging,Buffer.alloc(1024,75));
+   const queue=new Transfers(server);
+   queue.restore([{id,state:'running',direction,local:localFile,remote,binding:f.fingerprint}]);
+   const finished=idle(queue);
+   queue.retry(id,f.fingerprint);
+   await bounded(finished);
+   assert.equal(queue.items[1].state,'completed');
+   assert.equal(fs.existsSync(staging),false);
+   assert.deepEqual(fs.readFileSync(direction==='upload'?remoteFile:localFile),raw);
+  } finally {
+   server.disconnect();
+   await f.close();
+   fs.rmSync(local,{recursive:true,force:true});
+  }
+ });
+}

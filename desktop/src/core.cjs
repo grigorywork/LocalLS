@@ -223,6 +223,7 @@ class Server extends EventEmitter {
 }
 const MAX_PENDING_JOBS = 1000;
 const MAX_JOURNAL_JOBS = 1200;
+const JOB_ID = /^[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}$/;
 function pendingJob(job) {
   return job.state === 'queued' || job.state === 'running';
 }
@@ -272,13 +273,37 @@ async function restorePreviousUpload(channel, job, signal) {
   }
   delete job.backupRemote;
 }
+function stagingPath(job) {
+  const part = '.localls-' + job.stagingId + '.part';
+  return job.direction === 'download'
+    ? path.join(path.dirname(job.local), part)
+    : path.posix.join(path.posix.dirname(remotePath(job.remote)), part);
+}
+async function discardInterruptedPart(channel, job, staged) {
+  if (!job.retryOf) return;
+  if (job.direction === 'upload') {
+    if (await remoteFileStat(channel, staged)) await call(channel, 'unlink', staged);
+    return;
+  }
+  try {
+    const stat = await fs.promises.lstat(staged);
+    if (!stat.isFile() || stat.isSymbolicLink()) throw new Error('DEST_EXISTS');
+    await fs.promises.unlink(staged);
+  } catch (error) {
+    if (error.code !== 'ENOENT') throw error;
+  }
+}
 class Transfers extends EventEmitter {
   #channels = new WeakMap();
   constructor(server) { super(); this.server = server; this.items = []; this.running = false; this.current = null; this.traffic = new TrafficHistory();this.queueRate=new QueueRate(); }
   add(specs) {
     if (this.clearing) throw new Error('BUSY');
     if (!Array.isArray(specs) || this.pendingCount + specs.length > MAX_PENDING_JOBS) throw new Error('BAD_QUEUE');
-    const jobs = specs.map(spec => ({ ...spec, id: crypto.randomUUID(), state: 'queued', bytes: 0, speed: 0, created: Date.now() }));
+    const jobs = specs.map(spec => {
+      const id = crypto.randomUUID();
+      const stagingId = JOB_ID.test(spec.stagingId) ? spec.stagingId : id;
+      return {...spec, id, stagingId, state:'queued', bytes:0, speed:0, created:Date.now()};
+    });
     const channel = this.server.sftp;
     const updated = retainJobs([...this.items, ...jobs]);
     this.beforeEnqueue?.(updated);
@@ -292,10 +317,12 @@ class Transfers extends EventEmitter {
   retry(id, binding) {
     const job = this.items.find(candidate => candidate.id === id);
     if (!job || !retryableJob(job) || !job.binding || job.binding !== binding) throw new Error('RETRY_PROFILE');
-    const existing = this.items.find(candidate => candidate.retryOf === id && pendingJob(candidate));
+    const stagingId = job.stagingId || job.id;
+    const existing = this.items.find(candidate => pendingJob(candidate) &&
+      (candidate.retryOf === id || candidate.stagingId === stagingId));
     if (existing) return [existing.id];
-    const {controller, id: oldId, state, bytes, speed, error, finished, started, recovered, ...spec} = job;
-    return this.add([{...spec, retryOf: id}]);
+    const {controller, id: oldId, stagingId: oldStagingId, state, bytes, speed, error, finished, started, recovered, ...spec} = job;
+    return this.add([{...spec, stagingId, retryOf: id}]);
   }
   restore(journal) {
     const entries = Array.isArray(journal) ? journal.filter(job => job && ['completed','failed','cancelled','running','queued'].includes(job.state)) : [];
@@ -393,8 +420,11 @@ class Transfers extends EventEmitter {
         const type = await call(s,'lstat',j.remote); if (!type.isFile() || type.isSymbolicLink()) throw new Error('COPY_LINK');
         const stat = await call(s, 'stat', remotePath(j.remote)); if (!stat.isFile()) throw new Error('FILES_ONLY'); j.total = stat.size;
         if (j.remoteSnapshot && (stat.size !== j.remoteSnapshot.size || stat.mtime !== j.remoteSnapshot.mtime)) throw new Error('SOURCE_CHANGED');
-        temp = path.join(path.dirname(j.local), '.localls-'+crypto.randomUUID()+'.part');
-        localHandle = await fs.promises.open(temp, 'wx', 0o600);
+        const staged = stagingPath(j);
+        await discardInterruptedPart(s, j, staged);
+        signal.throwIfAborted();
+        localHandle = await fs.promises.open(staged, 'wx', 0o600);
+        temp = staged;
         await downloadData(s,j.remote,localHandle,j.total,signal,progress);
         await localHandle.close();localHandle = null;
         if (j.bytes !== j.total) throw new Error('SOURCE_CHANGED');
@@ -409,15 +439,17 @@ class Transfers extends EventEmitter {
           if (signal.aborted) throw Object.assign(new Error('CANCELLED'),{name:'AbortError'});
           await fs.promises.copyFile(temp,j.local,fs.constants.COPYFILE_EXCL);
         }
-        await fs.promises.unlink(temp); temp=null;
+        // Publication succeeded. Keep any staging cleanup in the finally block if it needs retrying.
+        try { await fs.promises.unlink(temp); temp = null; } catch {}
       } else if (j.direction === 'upload') {
         if (j.backupRemote) {
           await restorePreviousUpload(s, j, signal);
           this.checkpoint();
         }
         const stat = await fs.promises.stat(j.local); if (!stat.isFile()) throw new Error('FILES_ONLY'); j.total = stat.size;
-        temp = path.posix.join(path.posix.dirname(remotePath(j.remote)), '.localls-'+crypto.randomUUID()+'.part');
-        await uploadData(s,j.local,temp,j.total,signal,progress);
+        const staged = stagingPath(j);
+        await discardInterruptedPart(s, j, staged);
+        await uploadData(s,j.local,staged,j.total,signal,progress,()=>{temp=staged;});
         if (j.controller.signal.aborted) throw Object.assign(new Error('CANCELLED'),{name:'AbortError'});
         if (j.bytes !== j.total) throw new Error('SOURCE_CHANGED');
         guards.verifySource(j);
