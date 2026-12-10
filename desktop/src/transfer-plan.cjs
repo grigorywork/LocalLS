@@ -153,4 +153,4 @@ async function planDownload({files, folder, sftp, binding}) {
     return jobs;
   } catch (error) { for (const dir of created.reverse()) try { await fs.promises.rmdir(dir); } catch {} throw error; }
 }
-module.exports = {planUpload, planDownload, identity, checkIdentity, sourceSnapshot, verifySource, verifyDestination};
+module.exports = {planUpload, planDownload, verifySource, verifyDestination};

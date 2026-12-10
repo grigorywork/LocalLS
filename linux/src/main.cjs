@@ -1,11 +1,11 @@
 'use strict';
 const {t,setLanguage}=require('./i18n.cjs');
-const {app,BrowserWindow,ipcMain,dialog,Tray,Menu,nativeImage,safeStorage,shell,powerSaveBlocker,powerMonitor,nativeTheme,protocol} = require('electron');
+const {app,BrowserWindow,ipcMain,dialog,Tray,Menu,nativeImage,safeStorage,shell,powerSaveBlocker,nativeTheme,protocol} = require('electron');
 require('./runtime-policy.cjs').configureRuntime(app);
 protocol.registerSchemesAsPrivileged([{scheme:'localls-preview',privileges:{standard:true,secure:true,supportFetchAPI:true,stream:true}}]);
 const {FilePreview,previewConnection}=require('./file-preview.cjs');let previewStore;
-const fs=require('node:fs'); const path=require('node:path'); const {execFile}=require('node:child_process');
-const {profile,endpoint,name,remotePath,safeDownloadName,call,publicError,Server,Transfers}=require('./core.cjs');
+const fs=require('node:fs'); const path=require('node:path');
+const {profile,endpoint,name,remotePath,call,publicError,Server,Transfers}=require('./core.cjs');
 const security=require('./security.cjs');
 const pairing=require('./pairing.cjs');
 const os=require('node:os'),QRCode=require('qrcode');
@@ -26,7 +26,7 @@ let securityBusy=false,clientVaultError=false,planning=false,queueWriteWarning=f
 const keyOperations=new Set(['generateIdentity','importIdentity','removeIdentity','installIdentity','importQrImage']);
 let window, tray, quitting=false, settings, secretMemory={}, localRoot, attachments=new Set(), connecting=false;
 const server=new Server(); const transfers=new Transfers(server);
-const defaultSettings={profile:{host:'localhost',port:8022,user:'localls',folder:'/',fingerprint:''},pins:{},theme:'violet',light:false,glass:false,outline:'theme',appearanceVersion:2,shape:'rounded',route:'local',vpnHost:'',agentPort:8787,remember:false,authMethod:'key',role:'server',agentPins:{},legacyAgentHTTP:false};
+const defaultSettings={profile:{host:'localhost',port:8022,user:'localls',folder:'/',fingerprint:''},pins:{},theme:'violet',light:false,glass:false,outline:'theme',appearanceVersion:2,shape:'rounded',route:'local',vpnHost:'',remember:false,authMethod:'key',role:'server'};
 if(app.commandLine.hasSwitch('user-data-dir'))app.setPath('userData',app.commandLine.getSwitchValue('user-data-dir'));
 function identityKey(){return authKey(profile(settings.profile));}
 function credential(p){if(settings.authMethod==='key'){const key=secrets()[identityKey()];if(!key?.privateKey)throw new Error('KEY_MISSING');return {method:'key',privateKey:key.privateKey,passphrase:key.passphrase||''};}return {method:'password',password:secrets()[authKey(p)]?.password||''};}
@@ -47,7 +47,7 @@ function assertReadableVault(){if(fs.existsSync(file('vault.bin'))){secrets();if
 function saveSecrets(value){assertReadableVault();secretMemory=value;if(settings.remember&&vaultAvailable())atomicFile(file('vault.bin'),safeStorage.encryptString(JSON.stringify(value)));else fs.rmSync(file('vault.bin'),{force:true});}
 function notify(type,data){if(!quitting&&window&&!window.isDestroyed()&&!window.webContents.isDestroyed())window.webContents.send('localls:'+type,data);}
 function applyAppearance(){nativeTheme.themeSource=settings.light?'light':'dark';nativeGlass=applyWindowMaterial(window,settings);}
-function view(){return {nativeGlass,nativeGlassSupported:supportsAcrylic(),release:{version:release.version,displayVersion:release.displayVersion,author:release.author},hosting:hostView(),qrProgress,identity:identityInfo(),vaultUnreadable:clientVaultError,settings,localRoot,connected:!!server.sftp,remotePath:server.location,vaultAvailable:vaultAvailable(),hasPassword:!!secrets()[authKey(effectiveProfile())]?.password,transfers:transfers.snapshot(),networkBytes:transfers.networkBytes,queue:transfers.summary(),queuePending:transfers.items.filter(j=>['running','queued'].includes(j.state)).length,platform:process.platform};}
+function view(){return {nativeGlass,nativeGlassSupported:supportsAcrylic(),release:{version:release.version,displayVersion:release.displayVersion,author:release.author},hosting:hostView(),qrProgress,identity:identityInfo(),vaultUnreadable:clientVaultError,settings,localRoot,connected:!!server.sftp,remotePath:server.location,vaultAvailable:vaultAvailable(),hasPassword:!!secrets()[authKey(effectiveProfile())]?.password,transfers:transfers.snapshot(),queue:transfers.summary(),platform:process.platform};}
 function effectiveProfile(){return profile({...settings.profile,host:settings.route==='vpn'?settings.vpnHost:settings.profile.host});}
 async function confirm(message,detail=''){return (await dialog.showMessageBox(window,{type:'question',buttons:[t('Отмена'),t('Продолжить')],defaultId:0,cancelId:0,message,detail})).response===1;}
 function busy(){if(transfers.running||planning)throw new Error('BUSY');}
@@ -154,7 +154,7 @@ register('saveLanguage',arg=>{if(!['ru','en'].includes(arg))throw new Error('BAD
 register('setRole',role=>{if(!['client','server'].includes(role))throw new Error('BAD_ROLE');const next={...settings,role};write('settings.json',next);settings=next;return true;});
 function transferBinding(){const p=effectiveProfile();return authKey(p)+'|'+(settings.pins[endpoint(p)]||'');}
 register('cancelAll',async()=>{
- const count=transfers.items.filter(j=>['queued','running'].includes(j.state)).length;
+ const count=transfers.pendingCount;
  if(!count)return 0;
  if(!await confirm(t('Отменить все передачи?'),count+t(' заданий. Завершённые файлы сохранятся.')))return 0;
  return transfers.cancelAll();
@@ -174,11 +174,14 @@ register('previewOpen',async arg=>{
  return previewStore.open({requestId:arg.requestId,name:label,remote:remotePath(arg.path),connect:signal=>previewConnection(p,auth,pin,signal),isCurrent:()=>server.client===client});
 });
 register('previewClose',arg=>previewStore?.close(arg?.requestId)||false);
-register('retry',id=>{server.requireSftp();const job=transfers.items.find(j=>j.id===id);if(!job||!['failed','cancelled'].includes(job.state)||!job.binding||job.binding!==transferBinding())throw new Error('RETRY_PROFILE');const existing=transfers.items.find(j=>j.retryOf===id&&['running','queued'].includes(j.state));if(existing)return [existing.id];const {controller,id:oldId,state:oldState,bytes:oldBytes,speed:oldSpeed,error:oldError,finished:oldFinished,started:oldStarted,recovered:oldRecovered,...spec}=job;return transfers.add([{...spec,retryOf:id}]);});
+register('retry',id=>{
+ server.requireSftp();
+ return transfers.retry(id,transferBinding());
+});
 
-register('trafficSnapshot',()=>({queue:transfers.summary(),client:transfers.traffic.snapshot(),server:hostServer.traffic.snapshot(),pending:transfers.items.filter(j=>['running','queued'].includes(j.state)).length}));
+register('trafficSnapshot',()=>({queue:transfers.summary(),client:transfers.traffic.snapshot(),server:hostServer.traffic.snapshot(),pending:transfers.pendingCount}));
 register('state',view);
-register('saveSettings',async arg=>{busy();assertReadableVault();const previous=effectiveProfile();const previousAuth=settings.authMethod;const p=profile(arg.profile);if(typeof arg.password==='string'&&arg.password.length>4096)throw new Error('PASSWORD_LONG');if(typeof arg.agentToken==='string'&&arg.agentToken.length>4096)throw new Error('TOKEN_LONG');const theme=themes.includes(arg.theme)?arg.theme:arg.theme==='dark'?'violet':'violet';const shape='rounded';const route=arg.route==='vpn'?'vpn':'local';const vpnHost=String(arg.vpnHost||'').trim();if(vpnHost)profile({...p,host:vpnHost});const port=Number(arg.agentPort||8787);if(!Number.isInteger(port)||port<1||port>65535)throw new Error('INVALID_PORT');settings={...settings,profile:p,theme,shape,light:arg.light===true,glass:arg.glass===true,outline:arg.outline==='light'?'light':'theme',appearanceVersion:2,route,vpnHost,agentPort:port,remember:!!arg.remember&&vaultAvailable(),authMethod:arg.authMethod==='key'?'key':'password',legacyAgentHTTP:arg.legacyAgentHTTP===true};const next=effectiveProfile();if(previousAuth!==settings.authMethod||endpoint(previous)!==endpoint(next)||previous.user!==next.user||previous.folder!==next.folder||typeof arg.password==='string'&&arg.password.length){qrRevision++;server.disconnect();notify('connection',{connected:false});}const key=authKey(next);const values={...secrets()};if(typeof arg.password==='string'&&arg.password.length){values[key]={...values[key],password:arg.password};}if(typeof arg.agentToken==='string'&&arg.agentToken.length){values[key]={...values[key],agentToken:arg.agentToken};}saveSecrets(values);write('settings.json',settings);applyAppearance();return view();});
+register('saveSettings',async arg=>{busy();assertReadableVault();const previous=effectiveProfile();const previousAuth=settings.authMethod;const p=profile(arg.profile);if(typeof arg.password==='string'&&arg.password.length>4096)throw new Error('PASSWORD_LONG');const theme=themes.includes(arg.theme)?arg.theme:arg.theme==='dark'?'violet':'violet';const shape='rounded';const route=arg.route==='vpn'?'vpn':'local';const vpnHost=String(arg.vpnHost||'').trim();if(vpnHost)profile({...p,host:vpnHost});settings={...settings,profile:p,theme,shape,light:arg.light===true,glass:arg.glass===true,outline:arg.outline==='light'?'light':'theme',appearanceVersion:2,route,vpnHost,remember:!!arg.remember&&vaultAvailable(),authMethod:arg.authMethod==='key'?'key':'password'};const next=effectiveProfile();if(previousAuth!==settings.authMethod||endpoint(previous)!==endpoint(next)||previous.user!==next.user||previous.folder!==next.folder||typeof arg.password==='string'&&arg.password.length){qrRevision++;server.disconnect();notify('connection',{connected:false});}const key=authKey(next);const values={...secrets()};if(typeof arg.password==='string'&&arg.password.length){values[key]={...values[key],password:arg.password};}saveSecrets(values);write('settings.json',settings);applyAppearance();return view();});
 function requireCurrentConnection(revision){if(qrRevision!==revision)throw new Error('CONNECTION_CHANGED');}
 register('connect',async()=>{busy();if(connecting)throw new Error('BUSY');connecting=true;try{const revision=qrRevision,p=effectiveProfile();let pin=settings.pins[endpoint(p)];const observed=await server.probe(p);requireCurrentConnection(revision);if(pin&&pin!==observed)throw Object.assign(new Error('CHANGED'),{code:'HOST_KEY_CHANGED'});if(!pin){if(!await confirm(t('Доверять этому SSH-серверу?'),`${p.host}:${p.port}\n${observed}\nСверьте отпечаток с сервером по доверенному каналу.`))return {cancelled:true};requireCurrentConnection(revision);pin=observed;settings.pins[endpoint(p)]=pin;write('settings.json',settings);}const result=await server.connect(p,credential(p),pin);requireCurrentConnection(revision);if(settings.qrManaged&&settings.qrPending&&settings.qrPending.host===p.host&&settings.qrPending.port===p.port&&settings.qrPending.user===p.user&&settings.qrPending.pin===pin){delete settings.qrPending;write('settings.json',settings);qrState({status:t('Устройство привязано. Повторный QR не нужен.'),connected:true});}notify('connection',{connected:true});return result;}finally{connecting=false;}});
 register('disconnect',()=>{busy();server.disconnect();return true;});

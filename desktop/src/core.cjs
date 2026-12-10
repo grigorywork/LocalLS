@@ -39,7 +39,7 @@ function safeDownloadName(value) {
   return value;
 }
 function publicError(err) {
-  const known={PREVIEW_FORMAT:t('Просмотр доступен для фото, видео, аудио и PDF.'),PREVIEW_LARGE:t('Для просмотра файла больше 128 МБ сначала скачай его на компьютер.'),PREVIEW_CHANGED:t('Файл изменился. Открой просмотр ещё раз.'),PREVIEW_CANCELLED:t('Просмотр закрыт.'),PREVIEW_TIMEOUT:t('Сервер не ответил при подготовке просмотра.'),PREVIEW_FAILED:t('Не удалось подготовить просмотр файла.'),PASSWORD_LONG:t('Пароль: максимум 4096 символов.'),TOKEN_LONG:t('Токен: максимум 4096 символов.'),CONNECTION_CHANGED:t('Параметры подключения изменились. Подключитесь заново.'),QUEUE_STORE:t('Не удалось сохранить очередь. Освободи место в папке приложения и повтори.'),COPY_LINK:t('Передача ссылок и специальных файлов не поддерживается. Выбери обычные файлы или папки без ссылок.'),COPY_LIMIT:t('Слишком большая папка или истекло время подготовки. За один раз можно выбрать до 1000 элементов и 48 уровней.'),COPY_FOLDER_CHANGED:t('Выбранная папка изменилась. Выбери её заново; прежние файлы сохранены.'),SCAN_TIMEOUT:t('Сервер не ответил при подготовке папки. Проверь соединение и повтори.'),RETRY_PROFILE:t('Подключись к прежнему серверу для повтора. Старые задания без привязки к ключу выбери заново.'),CLIENT_VAULT_UNREADABLE:t('Сохранённое хранилище доступа не удалось открыть. Ключи не заменены; восстанови доступ к защищённому хранилищу Windows.'),SERVER_VAULT_REQUIRED:t('Защищённое хранилище Windows недоступно. Ключ сервера не создан.'),SERVER_VAULT_UNREADABLE:t('Не удалось открыть прежний ключ сервера. Он сохранён без замены; восстанови доступ к защищённому хранилищу Windows.'),SERVER_VAULT_WRITE:t('Не удалось сохранить ключ сервера. Проверь доступ к папке приложения.'),SERVER_CONFIG_UNREADABLE:t('Не удалось прочитать настройки сервера. Прежние устройства и данные не сброшены.'),SERVER_STOP_FIRST:t('Сначала останови сервер для изменения его параметров.'),SERVER_NO_NETWORK:t('Подключи компьютер к локальной сети, чтобы показать QR-код.'),DEVICE_LIMIT:t('Уже разрешено десять устройств. Сначала отзови доступ одного из них.'),PORT_BUSY:t('Этот порт уже занят. Выбери другой в настройках сервера.'),SOURCE_CHANGED:t('Исходный файл изменился. Повторите передачу.'),QR_VAULT_UNREADABLE:t('Сохранённое хранилище ключей не удалось открыть. Прежние ключи не заменены; восстанови доступ к системному хранилищу.'),QR_INVALID:t('Это не QR подключения к серверу LocalLS.'),QR_EXPIRED:t('QR истёк. Обнови его на телефоне-сервере.'),QR_IMAGE_INVALID:t('На изображении не найден читаемый QR LocalLS. Выбери чёткое фото или скриншот.'),QR_VAULT_REQUIRED:t('Системное защищённое хранилище недоступно. Включи его, чтобы сохранить привязку без повторного QR.'),KEY_INVALID:t('Ключ не распознан или неверна парольная фраза.'),KEY_WEAK:t('Используйте RSA не менее 3072 бит или Ed25519/ECDSA.'),KEY_UNSUPPORTED:t('Тип SSH-ключа не поддерживается.'),KEY_GENERATION_FAILED:t('Не удалось создать SSH-ключ.'),KEY_REMOTE_UNSAFE:t('Папка .ssh или authorized_keys имеет небезопасный тип или размер.'),KEY_MISSING:t('Создайте или импортируйте SSH-ключ в разделе безопасности.'),KEY_BOOTSTRAP_REQUIRED:t('Для установки публичного ключа введите действующий пароль сервера.'),AGENT_TRUST_REQUIRED:t('Сначала проверьте и подтвердите HTTPS-сертификат агента.'),AGENT_TLS_FAILED:t('Защищённое соединение агента не установлено: проверьте HTTPS, сертификат и порт.'),AGENT_FAILED:t('Агент не выполнил запрос.'),NO_TOKEN:t('Сохраните токен существующего агента в настройках сервера.'),NOT_INSTALLED:t('Установите официальный клиент Tailscale.'),NOT_CONNECTED:t('Сначала подключитесь к SSH-серверу.'),FILES_ONLY:t('Для передачи выберите файлы внутри папки.'),DEST_EXISTS:t('Файл с таким именем уже существует.'),EXISTS:t('Это имя уже занято.'),NO_KEY:t('Не удалось получить ключ SSH-сервера.')};
+  const known={PREVIEW_FORMAT:t('Просмотр доступен для фото, видео, аудио и PDF.'),PREVIEW_LARGE:t('Для просмотра файла больше 128 МБ сначала скачай его на компьютер.'),PREVIEW_CHANGED:t('Файл изменился. Открой просмотр ещё раз.'),PREVIEW_CANCELLED:t('Просмотр закрыт.'),PREVIEW_TIMEOUT:t('Сервер не ответил при подготовке просмотра.'),PREVIEW_FAILED:t('Не удалось подготовить просмотр файла.'),PASSWORD_LONG:t('Пароль: максимум 4096 символов.'),CONNECTION_CHANGED:t('Параметры подключения изменились. Подключитесь заново.'),QUEUE_STORE:t('Не удалось сохранить очередь. Освободи место в папке приложения и повтори.'),COPY_LINK:t('Передача ссылок и специальных файлов не поддерживается. Выбери обычные файлы или папки без ссылок.'),COPY_LIMIT:t('Слишком большая папка или истекло время подготовки. За один раз можно выбрать до 1000 элементов и 48 уровней.'),COPY_FOLDER_CHANGED:t('Выбранная папка изменилась. Выбери её заново; прежние файлы сохранены.'),SCAN_TIMEOUT:t('Сервер не ответил при подготовке папки. Проверь соединение и повтори.'),RETRY_PROFILE:t('Подключись к прежнему серверу для повтора. Старые задания без привязки к ключу выбери заново.'),CLIENT_VAULT_UNREADABLE:t('Сохранённое хранилище доступа не удалось открыть. Ключи не заменены; восстанови доступ к защищённому хранилищу Windows.'),SERVER_VAULT_REQUIRED:t('Защищённое хранилище Windows недоступно. Ключ сервера не создан.'),SERVER_VAULT_UNREADABLE:t('Не удалось открыть прежний ключ сервера. Он сохранён без замены; восстанови доступ к защищённому хранилищу Windows.'),SERVER_VAULT_WRITE:t('Не удалось сохранить ключ сервера. Проверь доступ к папке приложения.'),SERVER_CONFIG_UNREADABLE:t('Не удалось прочитать настройки сервера. Прежние устройства и данные не сброшены.'),SERVER_STOP_FIRST:t('Сначала останови сервер для изменения его параметров.'),SERVER_NO_NETWORK:t('Подключи компьютер к локальной сети, чтобы показать QR-код.'),DEVICE_LIMIT:t('Уже разрешено десять устройств. Сначала отзови доступ одного из них.'),PORT_BUSY:t('Этот порт уже занят. Выбери другой в настройках сервера.'),SOURCE_CHANGED:t('Исходный файл изменился. Повторите передачу.'),QR_VAULT_UNREADABLE:t('Сохранённое хранилище ключей не удалось открыть. Прежние ключи не заменены; восстанови доступ к системному хранилищу.'),QR_INVALID:t('Это не QR подключения к серверу LocalLS.'),QR_EXPIRED:t('QR истёк. Обнови его на телефоне-сервере.'),QR_IMAGE_INVALID:t('На изображении не найден читаемый QR LocalLS. Выбери чёткое фото или скриншот.'),QR_VAULT_REQUIRED:t('Системное защищённое хранилище недоступно. Включи его, чтобы сохранить привязку без повторного QR.'),KEY_INVALID:t('Ключ не распознан или неверна парольная фраза.'),KEY_WEAK:t('Используйте RSA не менее 3072 бит или Ed25519/ECDSA.'),KEY_UNSUPPORTED:t('Тип SSH-ключа не поддерживается.'),KEY_GENERATION_FAILED:t('Не удалось создать SSH-ключ.'),KEY_REMOTE_UNSAFE:t('Папка .ssh или authorized_keys имеет небезопасный тип или размер.'),KEY_MISSING:t('Создайте или импортируйте SSH-ключ в разделе безопасности.'),KEY_BOOTSTRAP_REQUIRED:t('Для установки публичного ключа введите действующий пароль сервера.'),NOT_CONNECTED:t('Сначала подключитесь к SSH-серверу.'),FILES_ONLY:t('Для передачи выберите файлы внутри папки.'),DEST_EXISTS:t('Файл с таким именем уже существует.'),EXISTS:t('Это имя уже занято.'),NO_KEY:t('Не удалось получить ключ SSH-сервера.')};
   if(known[err?.message])return known[err.message];
   if (err?.code === 'HOST_KEY_CHANGED') return t('Ключ сервера изменился. Подключение заблокировано.');
   if (err?.code === 'ABORT_ERR' || err?.name === 'AbortError') return t('Передача отменена');
@@ -221,36 +221,51 @@ class Server extends EventEmitter {
     });
   }
 }
+function pendingJob(job) {
+  return job.state === 'queued' || job.state === 'running';
+}
+function retryableJob(job) {
+  return job.state === 'failed' || job.state === 'cancelled';
+}
 class Transfers extends EventEmitter {
   constructor(server) { super(); this.server = server; this.items = []; this.running = false; this.current = null; this.traffic = new TrafficHistory();this.queueRate=new QueueRate(); }
-  get networkBytes() { return this.traffic.bytes; }
   add(specs) {
     if (this.clearing) throw new Error('BUSY');
-    if (!Array.isArray(specs) || specs.length > 1000 || this.items.filter(j => ['queued','running'].includes(j.state)).length + specs.length > 1000) throw new Error('BAD_QUEUE');
+    if (!Array.isArray(specs) || specs.length > 1000 || this.pendingCount + specs.length > 1000) throw new Error('BAD_QUEUE');
     const jobs = specs.map(spec => ({ ...spec, id: crypto.randomUUID(), state: 'queued', bytes: 0, speed: 0, created: Date.now() }));
     this.beforeEnqueue?.([...this.items, ...jobs]);
     this.items.push(...jobs); this.publish(); this.drain(); return jobs.map(j => j.id);
   }
+  get pendingCount() {
+    return this.items.filter(pendingJob).length;
+  }
+  retry(id, binding) {
+    const job = this.items.find(candidate => candidate.id === id);
+    if (!job || !retryableJob(job) || !job.binding || job.binding !== binding) throw new Error('RETRY_PROFILE');
+    const existing = this.items.find(candidate => candidate.retryOf === id && pendingJob(candidate));
+    if (existing) return [existing.id];
+    const {controller, id: oldId, state, bytes, speed, error, finished, started, recovered, ...spec} = job;
+    return this.add([{...spec, retryOf: id}]);
+  }
   restore(journal) {
     const entries = Array.isArray(journal) ? journal.filter(job => job && ['completed','failed','cancelled','running','queued'].includes(job.state)) : [];
-    const interrupted = job => ['running','queued'].includes(job.state);
-    const unfinished = entries.filter(interrupted).slice(-1000);
+    const unfinished = entries.filter(pendingJob).slice(-1000);
     const recovered = entries.filter(job => job.state === 'failed' && job.recovered);
     const capacity = 1000 - unfinished.length;
     const pending = new Set([...unfinished, ...(capacity ? recovered.slice(-capacity) : [])]);
-    const history = new Set(entries.filter(job => !interrupted(job) && !pending.has(job)).slice(-(1200 - pending.size)));
+    const history = new Set(entries.filter(job => !pendingJob(job) && !pending.has(job)).slice(-(1200 - pending.size)));
     this.items = entries.filter(job => pending.has(job) || history.has(job)).map(job => pending.has(job)
       ? {...job, state:'failed', speed:0, error:t('Не завершено. Подключись к тому же серверу и нажми «Повторить».'), recovered:true}
       : job);
   }
   snapshot() {
-    const active = this.items.filter(j => ['running','queued'].includes(j.state)).slice(0,100);
+    const active = this.items.filter(pendingJob).slice(0,100);
     const recovered = this.items.filter(j => j.state === 'failed' && j.recovered);
-    const finished = this.items.filter(j => !['running','queued'].includes(j.state) && !(j.state === 'failed' && j.recovered)).slice(-100);
+    const finished = this.items.filter(j => !pendingJob(j) && !(j.state === 'failed' && j.recovered)).slice(-100);
     return [...active, ...recovered, ...finished].map(({controller, ...j}) => ({...j}));
   }
   summary(){return queueEstimate(this.items,this.queueRate.snapshot(),this.clearing);}
-  publish() { this.emit('update', this.snapshot()); this.emit('traffic', {...this.traffic.snapshot(), pending: this.items.filter(j => ['running','queued'].includes(j.state)).length,queue:this.summary()}); }
+  publish() { this.emit('update', this.snapshot()); this.emit('traffic', {...this.traffic.snapshot(), pending: this.pendingCount,queue:this.summary()}); }
   cancel(id) { const j = this.items.find(j => j.id === id); if (!j) return; if (j.state === 'queued') j.state = 'cancelled'; else j.controller?.abort(); this.publish(); }
   cancelAll() {
     let count=0;

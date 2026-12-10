@@ -300,4 +300,4 @@ async function cleanupStale(directory = os.tmpdir(), maxAge = 6 * 60 * 60 * 1000
   return removed;
 }
 
-module.exports = {MARKER, LIMITS, archiveName, isBatchName, canBatch, createArchive, extractArchive, cleanupStale};
+module.exports = {LIMITS, archiveName, isBatchName, canBatch, createArchive, extractArchive, cleanupStale};
