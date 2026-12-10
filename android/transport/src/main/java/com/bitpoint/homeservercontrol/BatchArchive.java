@@ -5,8 +5,11 @@ import java.io.InputStream;
 import java.io.OutputStream;
 import java.nio.charset.StandardCharsets;
 import java.nio.file.DirectoryStream;
+import java.nio.file.FileAlreadyExistsException;
+import java.nio.file.FileSystemException;
 import java.nio.file.Files;
 import java.nio.file.LinkOption;
+import java.nio.file.NoSuchFileException;
 import java.nio.file.Path;
 import java.nio.file.StandardOpenOption;
 import java.util.ArrayList;
@@ -53,6 +56,7 @@ final class BatchArchive {
     static List<Published> expand(Path archive) throws IOException {
         Path folder = archive.getParent();
         if (folder == null) throw new IOException("Archive has no folder");
+        if (Files.isSymbolicLink(folder)) throw new IOException("Link target");
         if (!Files.isRegularFile(archive, LinkOption.NOFOLLOW_LINKS)) throw new IOException("Archive is not a file");
         Path staging = folder.resolve(".localls-extract-" + UUID.randomUUID());
         Files.createDirectory(staging);
@@ -63,17 +67,8 @@ final class BatchArchive {
             for (int index = 0; index < names.size(); index++) {
                 String name = names.get(index);
                 Path staged = staging.resolve(Integer.toString(index));
-                Path target = folder.resolve(name);
-                if (Files.exists(target, LinkOption.NOFOLLOW_LINKS)) {
-                    // The same bytes are already there: the duplicate is dropped.
-                    if (Files.isRegularFile(target, LinkOption.NOFOLLOW_LINKS) && identical(staged, target)) {
-                        Files.delete(staged);
-                        continue;
-                    }
-                    target = available(folder, name);
-                }
-                if (Files.isSymbolicLink(target) || Files.isSymbolicLink(target.getParent())) throw new IOException("Link target");
-                Files.move(staged, target);
+                Path target = publish(staged, folder, name);
+                if (target == null) continue;
                 published.add(new Published(target.getFileName().toString(),
                         Files.size(target), Files.getLastModifiedTime(target, LinkOption.NOFOLLOW_LINKS).toMillis()));
             }
@@ -119,10 +114,27 @@ final class BatchArchive {
         return names;
     }
 
-    private static Path available(Path folder, String name) throws IOException {
-        for (int number = 1; number < 10000; number++) {
-            Path candidate = folder.resolve(TransferPaths.duplicate(name, number));
-            if (!Files.exists(candidate, LinkOption.NOFOLLOW_LINKS)) return candidate;
+    private static Path publish(Path staged, Path folder, String name) throws IOException {
+        for (int number = 0; number < 10000; number++) {
+            Path target = folder.resolve(number == 0 ? name : TransferPaths.duplicate(name, number));
+            try {
+                try {
+                    Files.createLink(target, staged);
+                } catch (FileAlreadyExistsException busy) {
+                    throw busy;
+                } catch (UnsupportedOperationException | FileSystemException linksUnavailable) {
+                    Files.copy(staged, target);
+                }
+                return target;
+            } catch (FileAlreadyExistsException busy) {
+                try {
+                    if (Files.isRegularFile(target, LinkOption.NOFOLLOW_LINKS) && identical(staged, target)) {
+                        return null;
+                    }
+                } catch (NoSuchFileException removed) {
+                    // A concurrent writer removed that candidate. Try the next name.
+                }
+            }
         }
         throw new IOException("No free name");
     }

@@ -7,7 +7,16 @@ import java.io.*;
 import java.nio.file.*;
 import java.security.KeyPair;
 import java.security.KeyPairGenerator;
+import java.util.ArrayList;
 import java.util.Arrays;
+import java.util.HashSet;
+import java.util.List;
+import java.util.Set;
+import java.util.concurrent.CountDownLatch;
+import java.util.concurrent.ExecutorService;
+import java.util.concurrent.Executors;
+import java.util.concurrent.Future;
+import java.util.concurrent.TimeUnit;
 import static org.junit.Assert.*;
 
 public class EmbeddedSftpServerTest {
@@ -56,6 +65,45 @@ public class EmbeddedSftpServerTest {
             }finally{s.disconnect();}
         }
     }
+    @Test public void simultaneousBatchArchivesPreserveFilesWithTheSameName() throws Exception {
+        Path folder = temp.newFolder().toPath();
+        int count = 12;
+        List<Path> archives = new ArrayList<>();
+        Set<String> expected = new HashSet<>();
+        for (int index = 0; index < count; index++) {
+            String payload = "payload-" + index;
+            Path archive = folder.resolve(String.format(java.util.Locale.ROOT, "LocalLS-20261117-101500-%08x.localls.zip", index));
+            try (java.util.zip.ZipOutputStream zip = new java.util.zip.ZipOutputStream(Files.newOutputStream(archive))) {
+                zip.putNextEntry(new java.util.zip.ZipEntry("shared.txt"));
+                zip.write(payload.getBytes(java.nio.charset.StandardCharsets.UTF_8));
+                zip.closeEntry();
+            }
+            archives.add(archive);
+            expected.add(payload);
+        }
+        ExecutorService workers = Executors.newFixedThreadPool(count);
+        CountDownLatch start = new CountDownLatch(1);
+        List<Future<List<BatchArchive.Published>>> jobs = new ArrayList<>();
+        try {
+            for (Path archive : archives) {
+                jobs.add(workers.submit(() -> {
+                    start.await();
+                    return BatchArchive.expand(archive);
+                }));
+            }
+            start.countDown();
+            for (Future<List<BatchArchive.Published>> job : jobs) assertEquals(1, job.get(10, TimeUnit.SECONDS).size());
+        } finally {
+            workers.shutdownNow();
+        }
+        Set<String> actual = new HashSet<>();
+        try (DirectoryStream<Path> published = Files.newDirectoryStream(folder, "*.txt")) {
+            for (Path file : published) actual.add(Files.readString(file));
+        }
+        assertEquals(expected, actual);
+        for (Path archive : archives) assertFalse(Files.exists(archive));
+    }
+
     @Test public void durableUploadResumesVerifiedPartialWithSameKeyAndRejectsCorruption()throws Exception{
         Path root=temp.newFolder().toPath();byte[] bytes=new byte[512*1024+7];new java.util.Random(291).nextBytes(bytes);
         String temporary=".localls-upload-resume.part";Files.write(root.resolve(temporary),Arrays.copyOf(bytes,131073));
