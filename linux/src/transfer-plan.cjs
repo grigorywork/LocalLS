@@ -77,6 +77,7 @@ async function planBatch({trees, sftp, canonical, binding, archiveDirectory}) {
     // that moved between scan and packing falls back to the normal path.
     for (const item of candidates) verifySource({sourceSnapshot: item.snapshot});
     archive = await batch.createArchive(entries, {directory: archiveDirectory});
+    for (const item of candidates) verifySource({sourceSnapshot: item.snapshot});
     const remote = path.posix.join(canonical, batch.archiveName());
     return [{direction: 'upload', local: archive.file, remote, label: path.posix.basename(remote), overwrite: false, binding, sourceSnapshot: sourceSnapshot(archive.file), batch: {count: archive.count, total: archive.total, sources: entries.map(item => item.name)}}];
   } catch {

@@ -141,6 +141,34 @@ test('the planner falls back to separate files when a destination already exists
   } finally { box.close(); }
 });
 
+test('the planner discards a batch when an input changes while being packed', async () => {
+  const box = workspace(), readFile = fs.promises.readFile;
+  const one = path.join(box.source, 'one.txt'), two = path.join(box.source, 'two.txt');
+  const archiveDirectory = path.join(box.base, 'transfer-cache');
+  try {
+    fs.writeFileSync(one, 'one');
+    fs.writeFileSync(two, 'two');
+    fs.promises.readFile = async (file, ...args) => {
+      if (file === one) {
+        fs.writeFileSync(one, 'new');
+        const modified = new Date(Date.now() + 60000);
+        fs.utimesSync(one, modified, modified);
+      }
+      return readFile(file, ...args);
+    };
+    const {planUpload, verifySource} = require('../src/transfer-plan.cjs');
+    const jobs = await planUpload({files: [one, two], folder: '/dest', batchSmall: true, archiveDirectory,
+      sftp: sftpStub(), binding: 'b', allowed: value => value, confirmOverwrite: async () => true});
+    assert.equal(jobs.length, 2);
+    assert.equal(jobs.some(job => job.batch), false);
+    assert.throws(() => verifySource(jobs.find(job => job.local === one)), /SOURCE_CHANGED/);
+    assert.deepEqual(fs.readdirSync(archiveDirectory), []);
+  } finally {
+    fs.promises.readFile = readFile;
+    box.close();
+  }
+});
+
 async function serverFixture() {  const folder = fs.mkdtempSync(path.join(os.tmpdir(), 'localls-batch-server-')), root = path.join(folder, 'shared');
   fs.mkdirSync(root);
   const host = utils.generateKeyPairSync('rsa', {bits: 3072}).private;
