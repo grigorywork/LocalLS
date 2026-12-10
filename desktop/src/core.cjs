@@ -71,6 +71,7 @@ class Server extends EventEmitter {
     if(auth.method==='key')require('./security.cjs').inspectIdentity(auth.privateKey,auth.passphrase||'');
     if (!trusted || !/^SHA256:[A-Za-z0-9+/]{43}$/.test(trusted)) throw Object.assign(new Error('UNTRUSTED'), { code: 'HOST_KEY_CHANGED' });
     const c = new this.Client(); this.client = c;
+    let setupTimer, onSetupClosed;
     const requireCurrent = () => { if (this.client !== c) throw new Error('NOT_CONNECTED'); };
     try {
       await new Promise((resolve, reject) => {
@@ -84,15 +85,22 @@ class Server extends EventEmitter {
         c.setNoDelay?.(true);
       });
       requireCurrent();
-      const s = await new Promise((resolve, reject) => c.sftp((err, channel) => err ? reject(err) : resolve(channel)));
+      const setupStopped = new Promise((_, reject) => {
+        onSetupClosed = () => reject(new Error('NOT_CONNECTED'));
+        c.once('close', onSetupClosed);
+        setupTimer = setTimeout(() => reject(Object.assign(new Error('TIMEOUT'), {code:'ETIMEDOUT'})), 15000);
+        setupTimer.unref?.();
+      });
+      const channelReady = new Promise((resolve, reject) => c.sftp((error, channel) => error ? reject(error) : resolve(channel)));
+      const s = await Promise.race([channelReady, setupStopped]);
       requireCurrent();
       protectSftp(s);
       this.sftp = s;
       const channelClosed=()=>{if(this.client===c&&this.sftp===s){this.disconnect();this.emit('closed');}};
       s.once?.('end',channelClosed);s.once?.('close',channelClosed);s.once?.('error',channelClosed);
-      const location = await call(s, 'realpath', p.folder);
+      const location = await Promise.race([call(s, 'realpath', p.folder), setupStopped]);
       requireCurrent();
-      const result = await this.list(location);
+      const result = await Promise.race([this.list(location), setupStopped]);
       requireCurrent();
       this.location = location;
       return result;
@@ -101,6 +109,9 @@ class Server extends EventEmitter {
       if (this.client === c) { this.client = null; this.sftp = null; }
       c.end();
       throw error;
+    } finally {
+      clearTimeout(setupTimer);
+      if (onSetupClosed) c.removeListener('close', onSetupClosed);
     }
   }
   disconnect() { if (this.client) this.client.end(); this.client = null; this.sftp = null; this.statsOpening = null; }

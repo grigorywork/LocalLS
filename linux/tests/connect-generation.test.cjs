@@ -29,3 +29,45 @@ for(const stage of ['sftp','realpath','readdir'])test('late '+stage+' from an ol
   assert.ok(result.error,'The superseded connection must reject');assert.equal(server.client,c);assert.equal(server.sftp,s);assert.equal(server.location,'/documents');const list=await server.list('/');assert.ok(list.entries.some(e=>e.name==='hello.txt'));assert.equal(f.passwordAttempts,0);
  }finally{h.release();server.disconnect();await f.close();}
 });
+
+for (const stage of ['sftp','realpath','readdir']) {
+ test('a silent '+stage+' handshake times out and allows reconnecting', async t => {
+  const {EventEmitter}=require('node:events');
+  let paused=true, release;
+  class SilentClient extends EventEmitter {
+   connect(){this.emit('ready');}
+   end(){this.emit('close');}
+   sftp(callback){
+    const channel=new EventEmitter();
+    channel.realpath=(_folder,reply)=> {
+     if(paused&&stage==='realpath')release=()=>reply(null,'/');
+     else reply(null,'/');
+    };
+    channel.readdir=(_folder,reply)=> {
+     if(paused&&stage==='readdir')release=()=>reply(null,[]);
+     else reply(null,[]);
+    };
+    if(paused&&stage==='sftp')release=()=>callback(null,channel);
+    else callback(null,channel);
+   }
+  }
+  t.mock.timers.enable({apis:['setTimeout']});
+  const server=new Server(SilentClient), profile={host:'127.0.0.1',port:22,user:'local',folder:'/'};
+  const pin='SHA256:'+Buffer.alloc(32).toString('base64').replace(/=+$/,'');
+  const result=server.connect(profile,'fixture',pin).then(data=>({data}),error=>({error}));
+  await new Promise(resolve=>setImmediate(resolve));
+  assert.ok(release);
+  t.mock.timers.tick(16000);
+  await new Promise(resolve=>setImmediate(resolve));
+  try {
+   assert.equal(server.sftp,null);
+   assert.equal(server.client,null);
+   assert.equal((await result).error?.code,'ETIMEDOUT');
+   paused=false;
+   assert.equal((await server.connect(profile,'fixture',pin)).path,'/');
+  } finally {
+   release();
+   server.disconnect();
+  }
+ });
+}
