@@ -24,7 +24,7 @@ let qrRevision=0,qrProgress=null;
 const page=path.join(__dirname,'index.html'); const icon=path.join(__dirname,'../assets/icon.png');
 let securityBusy=false,clientVaultError=false,planning=false,queueWriteWarning=false;
 const keyOperations=new Set(['generateIdentity','importIdentity','removeIdentity','installIdentity','importQrImage']);
-let window, tray, quitting=false, settings, secretMemory={}, localRoot, attachments=new Set(), connecting=false;
+let window, tray, quitting=false, settings, secretMemory={}, localRoot, connecting=false;
 const server=new Server(); const transfers=new Transfers(server);
 const defaultSettings={profile:{host:'localhost',port:8022,user:'localls',folder:'/',fingerprint:''},pins:{},theme:'violet',light:false,glass:false,outline:'theme',appearanceVersion:2,shape:'rounded',route:'local',vpnHost:'',remember:false,authMethod:'key',role:'server'};
 if(app.commandLine.hasSwitch('user-data-dir'))app.setPath('userData',app.commandLine.getSwitchValue('user-data-dir'));
@@ -152,6 +152,10 @@ hostServer.on('update',()=>{if(hostServer.instance)serverPower.acquire();else se
 register('saveAppearance',arg=>{if(!arg||!themes.includes(arg.theme)||typeof arg.light!=='boolean'||typeof arg.glass!=='boolean'||!['theme','light'].includes(arg.outline))throw new Error('BAD_APPEARANCE');const next={...settings,theme:arg.theme,light:arg.light,glass:arg.glass,outline:arg.outline,appearanceVersion:2};write('settings.json',next);settings=next;applyAppearance();return view();});
 register('saveLanguage',arg=>{if(!['ru','en'].includes(arg))throw new Error('BAD_LANGUAGE');const next={...settings,language:arg};write('settings.json',next);settings=next;setLanguage(arg);if(tray)tray.setContextMenu(trayMenu());return view();});
 register('setRole',role=>{if(!['client','server'].includes(role))throw new Error('BAD_ROLE');const next={...settings,role};write('settings.json',next);settings=next;return true;});
+function enqueueTransfers(sftp,jobs){
+ if(server.sftp!==sftp)throw new Error('NOT_CONNECTED');
+ return transfers.add(jobs);
+}
 function transferBinding(){const p=effectiveProfile();return authKey(p)+'|'+(settings.pins[endpoint(p)]||'');}
 register('cancelAll',async()=>{
  const count=transfers.pendingCount;
@@ -189,18 +193,18 @@ register('remoteList',p=>server.list(remotePath(p)));
 register('stats',()=>server.stats());
 register('localList',p=>localList(p));
 register('chooseLocal',async()=>{const r=await dialog.showOpenDialog(window,{properties:['openDirectory'],defaultPath:localRoot});if(r.canceled)return null;localRoot=fs.realpathSync(r.filePaths[0]);return localList(localRoot);});
-register('chooseUpload',async()=>{const r=await dialog.showOpenDialog(window,{properties:['openFile','multiSelections']});if(r.canceled)return [];for(const p of r.filePaths)attachments.add(p);return r.filePaths.map(p=>({path:p,name:path.basename(p),size:fs.statSync(p).size}));});
+register('chooseUpload',async()=>{const r=await dialog.showOpenDialog(window,{properties:['openFile','multiSelections']});if(r.canceled)return [];return r.filePaths.map(p=>({path:p,name:path.basename(p),size:fs.statSync(p).size}));});
 register('download',async arg=>{
  if(planning)throw new Error('BUSY');const files=arg?.files;if(!Array.isArray(files)||!files.length||files.length>1000)throw new Error('BAD_FILES');const sftp=server.requireSftp();planning=true;
  try{const r=await dialog.showOpenDialog(window,{title:t('Папка для скачивания'),properties:['openDirectory','createDirectory'],defaultPath:localRoot});if(r.canceled)return [];
- const jobs=await require('./transfer-plan.cjs').planDownload({files,folder:fs.realpathSync(r.filePaths[0]),sftp,binding:transferBinding()});if(server.sftp!==sftp)throw new Error('NOT_CONNECTED');return transfers.add(jobs);}finally{planning=false;}
+ return await require('./transfer-plan.cjs').planDownload({files,folder:fs.realpathSync(r.filePaths[0]),sftp,binding:transferBinding(),submit:jobs=>enqueueTransfers(sftp,jobs)});}finally{planning=false;}
 });
 register('upload',async arg=>{
  if(planning)throw new Error('BUSY');const files=arg?.files;if(!Array.isArray(files)||!files.length||files.length>1000)throw new Error('BAD_FILES');const sftp=server.requireSftp();planning=true;
  try{
  const batchSmall=files.length>1&&await server.supportsBatchUploads();
  if(server.sftp!==sftp)throw new Error('NOT_CONNECTED');
- const jobs=await require('./transfer-plan.cjs').planUpload({files,folder:arg.folder,sftp,batchSmall,binding:transferBinding(),allowed:p=>attachments.has(p)?fs.realpathSync(p):allowedLocal(p),confirmOverwrite:label=>confirm(t('Заменить файл на сервере?'),label)});if(server.sftp!==sftp)throw new Error('NOT_CONNECTED');return transfers.add(jobs);}finally{planning=false;}
+ return await require('./transfer-plan.cjs').planUpload({files,folder:arg.folder,sftp,batchSmall,binding:transferBinding(),allowed:allowedLocal,confirmOverwrite:label=>confirm(t('Заменить файл на сервере?'),label),submit:jobs=>enqueueTransfers(sftp,jobs)});}finally{planning=false;}
 });
 register('mkdir',async arg=>{await call(server.requireSftp(),'mkdir',path.posix.join(remotePath(arg.folder),name(arg.name)));return true;});
 register('rename',async arg=>{busy();const old=remotePath(arg.path),target=path.posix.join(path.posix.dirname(old),name(arg.name));const s=server.requireSftp();try{await call(s,'lstat',target);throw new Error('EXISTS');}catch(e){if(e.code!==2)throw e;}if(!await confirm(t('Переименовать?'),`${path.posix.basename(old)} → ${arg.name}`))return false;await call(s,'rename',old,target);return true;});

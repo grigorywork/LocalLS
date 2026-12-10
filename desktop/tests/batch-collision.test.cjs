@@ -46,3 +46,34 @@ test('an overwrite confirmation does not cover a destination modified before upl
     await h.close();
   }
 });
+
+test('failure to persist an upload queue rolls back newly planned directories', async () => {
+  const h=await setup();
+  try {
+    const file=h.source('local/album/subfolder','photo.bin','sample');
+    const folder=path.dirname(path.dirname(file));
+    await assert.rejects(planUpload({
+      files:[folder],folder:'/',sftp:h.client.sftp,allowed:value=>value,
+      confirmOverwrite:async()=>false,submit:()=>{throw new Error('QUEUE_STORE');},
+    }),/QUEUE_STORE/);
+    assert.deepEqual(fs.readdirSync(h.root),[]);
+  } finally {
+    await h.close();
+  }
+});
+
+test('failure to persist a download queue rolls back newly planned directories', async () => {
+  const h=await setup();
+  try {
+    fs.mkdirSync(path.join(h.root,'album','subfolder'),{recursive:true});
+    fs.writeFileSync(path.join(h.root,'album','subfolder','photo.bin'),'sample');
+    const folder=path.join(h.folder,'download');
+    fs.mkdirSync(folder);
+    await assert.rejects(planDownload({
+      files:['/album'],folder,sftp:h.client.sftp,submit:()=>{throw new Error('QUEUE_STORE');},
+    }),/QUEUE_STORE/);
+    assert.deepEqual(fs.readdirSync(folder),[]);
+  } finally {
+    await h.close();
+  }
+});

@@ -55,12 +55,11 @@ function localUnique(folder, base, reserved) {
   for (let n = 0; n < 10000; n++) { const value = path.join(folder, n ? duplicate(base, n) : base); if (!fs.existsSync(value) && !reserved.has(value)) { reserved.add(value); return value; } }
   throw new Error('COPY_LIMIT');
 }
-async function planBatch({trees, sftp, canonical, reserved, binding}) {
+async function planBatch({trees, sftp, canonical, binding}) {
   if (trees.length < 2 || trees.some(tree => tree.source.directory || tree.files.length !== 1)) return null;
   const candidates = [];
   for (const tree of trees) {
     const base = name(path.basename(tree.source.path)), remote = path.posix.join(canonical, base);
-    if (reserved.has(remote)) return null;
     try { await timed(sftp, 'lstat', remote); return null; } catch (error) { if (error.code !== 2) return null; }
     candidates.push({path: tree.source.path, base, snapshot: tree.files[0].snapshot});
   }
@@ -72,18 +71,20 @@ async function planBatch({trees, sftp, canonical, reserved, binding}) {
     if (taken.has(entry)) return null;
     taken.add(entry); entries.push({path: item.path, name: entry});
   }
+  let archive;
   try {
     // Freeze the same inputs the per-file plan would have uploaded: a source
     // that moved between scan and packing falls back to the normal path.
     for (const item of candidates) verifySource({sourceSnapshot: item.snapshot});
-    const archive = await batch.createArchive(entries);
-    for (const item of candidates) reserved.add(path.posix.join(canonical, item.base));
+    archive = await batch.createArchive(entries);
     const remote = path.posix.join(canonical, batch.archiveName());
-    reserved.add(remote);
     return [{direction: 'upload', local: archive.file, remote, label: path.posix.basename(remote), overwrite: false, binding, sourceSnapshot: sourceSnapshot(archive.file), batch: {count: archive.count, total: archive.total, sources: entries.map(item => item.name)}}];
-  } catch { return null; }
+  } catch {
+    if (archive) await fs.promises.unlink(archive.file).catch(() => {});
+    return null;
+  }
 }
-async function planUpload({files, folder, sftp, binding, allowed, confirmOverwrite, batchSmall = false}) {
+async function planUpload({files, folder, sftp, binding, allowed, confirmOverwrite, batchSmall = false, submit = jobs => jobs}) {
   const step = budget(), trees = [], selected = [...new Map([...new Set(files)].map(p => { if (typeof p !== 'string' || p.length > 4096 || p.includes('\0')) throw new Error('BAD_FILES'); const st = fs.lstatSync(p); if (st.isSymbolicLink()) throw new Error('COPY_LINK'); const item = {path: allowed(p), directory: st.isDirectory()}; return [item.path, item]; })).values()];
   const roots = selected.filter(a => !selected.some(b => b !== a && b.directory && path.relative(b.path, a.path) !== '..' && !path.relative(b.path, a.path).startsWith('..' + path.sep) && !path.isAbsolute(path.relative(b.path, a.path))));
   async function scan(file, relative, depth, tree) {
@@ -99,8 +100,12 @@ async function planUpload({files, folder, sftp, binding, allowed, confirmOverwri
   const parent = await timed(sftp, 'lstat', canonical); if (!parent.isDirectory() || parent.isSymbolicLink()) throw new Error('COPY_FOLDER_CHANGED');
   // Many small files become one archive and one upload. Any doubt (existing
   // destination, unusual size, packing failure) falls back to the per-file plan.
-  if (batchSmall) { const packed = await planBatch({trees, sftp, canonical, reserved, binding}); if (packed) return packed; }
+  let packed;
   try {
+    if (batchSmall) {
+      packed = await planBatch({trees, sftp, canonical, binding});
+      if (packed) return await submit(packed);
+    }
     for (const tree of trees) {
       const base = name(path.basename(tree.source.path));
       if (!tree.source.directory) {
@@ -127,10 +132,14 @@ async function planUpload({files, folder, sftp, binding, allowed, confirmOverwri
       for (const entry of tree.files) jobs.push({direction:'upload', local:entry.file, remote:path.posix.join(destination, entry.relative), label:path.posix.join(path.posix.basename(destination),entry.relative), overwrite:false, binding, sourceSnapshot:entry.snapshot, sourceRoot});
       if (!tree.files.length) jobs.push({direction:'upload', remote:destination, label:path.posix.basename(destination), directory:true, binding});
     }
-    return jobs;
-  } catch (error) { for (const dir of created.reverse()) try { await timed(sftp, 'rmdir', dir); } catch {} throw error; }
+    return await submit(jobs);
+  } catch (error) {
+    if (packed) await fs.promises.unlink(packed[0].local).catch(() => {});
+    for (const dir of created.reverse()) try { await timed(sftp, 'rmdir', dir); } catch {}
+    throw error;
+  }
 }
-async function planDownload({files, folder, sftp, binding}) {
+async function planDownload({files, folder, sftp, binding, submit = jobs => jobs}) {
   const step = budget(), selected = [...new Set(files)].map(p => path.posix.resolve('/', remotePath(p))), roots = selected.filter(a => !selected.some(b => a !== b && a.startsWith(b.replace(/\/$/,'') + '/'))), trees = [];
   async function scan(remote, relative, depth, tree) {
     step(depth); const st = await timed(sftp, 'lstat', remote); if (st.isSymbolicLink()) throw new Error('COPY_LINK');
@@ -156,7 +165,7 @@ async function planDownload({files, folder, sftp, binding}) {
       }
       if (!tree.files.length) jobs.push({direction:'download',local:destination,label:path.basename(destination),directory:true,binding,destinationRoot,destinationParent:identity(path.dirname(destination))});
     }
-    return jobs;
+    return await submit(jobs);
   } catch (error) { for (const dir of created.reverse()) try { await fs.promises.rmdir(dir); } catch {} throw error; }
 }
 module.exports = {planUpload, planDownload, verifySource, verifyDestination};

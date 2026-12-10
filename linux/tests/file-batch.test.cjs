@@ -276,3 +276,31 @@ test('archive writing and extraction tolerate short reads and writes', async () 
     box.close();
   }
 });
+
+test('failure to persist a batched upload discards its unpublished local archive', async () => {
+  const box=workspace();
+  let staged;
+  try {
+    const files=['one.txt','two.txt'].map(name=>{
+      const file=path.join(box.source,name);
+      fs.writeFileSync(file,name);
+      return file;
+    });
+    const {planUpload}=require('../src/transfer-plan.cjs');
+    await assert.rejects(async()=>{
+      const jobs=await planUpload({
+        files,folder:'/dest',sftp:sftpStub(),batchSmall:true,allowed:value=>value,
+        confirmOverwrite:async()=>false,submit:jobs=>{
+          staged=jobs[0].local;
+          throw new Error('QUEUE_STORE');
+        },
+      });
+      staged=jobs[0].local;
+    },/QUEUE_STORE/);
+    assert.ok(staged);
+    assert.equal(fs.existsSync(staged),false);
+  } finally {
+    if(staged)fs.rmSync(staged,{force:true});
+    box.close();
+  }
+});
