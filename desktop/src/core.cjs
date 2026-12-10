@@ -242,6 +242,28 @@ function retainJobs(entries) {
     .slice(-(MAX_JOURNAL_JOBS - priority.size)));
   return entries.filter(job => priority.has(job) || history.has(job));
 }
+async function remoteFileExists(channel, remote) {
+  let stat;
+  try {
+    stat = await call(channel, 'lstat', remote);
+  } catch (error) {
+    if (error.code === 2) return false;
+    throw error;
+  }
+  if (!stat.isFile() || stat.isSymbolicLink()) throw new Error('DEST_EXISTS');
+  return true;
+}
+async function restorePreviousUpload(channel, job, signal) {
+  const backup = job.backupRemote;
+  if (!/^\.localls-[0-9a-f-]{36}\.previous$/.test(path.posix.basename(backup)) ||
+      path.posix.dirname(backup) !== path.posix.dirname(job.remote)) throw new Error('DEST_EXISTS');
+  if (await remoteFileExists(channel, backup)) {
+    if (await remoteFileExists(channel, job.remote)) throw new Error('DEST_EXISTS');
+    signal?.throwIfAborted();
+    await call(channel, 'rename', backup, job.remote);
+  }
+  delete job.backupRemote;
+}
 class Transfers extends EventEmitter {
   #channels = new WeakMap();
   constructor(server) { super(); this.server = server; this.items = []; this.running = false; this.current = null; this.traffic = new TrafficHistory();this.queueRate=new QueueRate(); }
@@ -381,6 +403,10 @@ class Transfers extends EventEmitter {
         }
         await fs.promises.unlink(temp); temp=null;
       } else if (j.direction === 'upload') {
+        if (j.backupRemote) {
+          await restorePreviousUpload(s, j, signal);
+          this.checkpoint();
+        }
         const stat = await fs.promises.stat(j.local); if (!stat.isFile()) throw new Error('FILES_ONLY'); j.total = stat.size;
         temp = path.posix.join(path.posix.dirname(remotePath(j.remote)), '.localls-'+crypto.randomUUID()+'.part');
         await uploadData(s,j.local,temp,j.total,signal,progress);
@@ -393,27 +419,26 @@ class Transfers extends EventEmitter {
         if (j.overwrite) {
           try { await call(s, 'ext_openssh_rename', temp, j.remote); }
           catch (error) {
-            // A generic SFTP v3 server need not advertise POSIX rename. Fall back
-            // only when ssh2 rejected the extension locally, before sending an RPC.
-            if (error.message !== 'Server does not support this extended request') throw error;
-            const prior = await call(s, 'lstat', j.remote);
-            if (!prior.isFile() || prior.isSymbolicLink()) throw new Error('DEST_EXISTS');
+            // Fall back only when the server or ssh2 explicitly rejects the extension.
+            if (error.code !== 8 && error.message !== 'Server does not support this extended request') throw error;
+            if (!await remoteFileExists(s, j.remote)) throw new Error('DEST_EXISTS');
+            signal.throwIfAborted();
             const backup = path.posix.join(path.posix.dirname(j.remote), '.localls-' + crypto.randomUUID() + '.previous');
             j.backupRemote = backup;
-            await call(s, 'rename', j.remote, backup);
-            let published = false;
             try {
-              if (j.controller.signal.aborted) throw Object.assign(new Error('CANCELLED'), {name: 'AbortError'});
-              await call(s, 'rename', temp, j.remote); published = true;
-            } catch (failure) {
-              // Never restore over a path created by another writer or an RPC
-              // whose completion became uncertain after a connection failure.
-              if (!published) try {
-                let absent = false;
-                try { await call(s, 'lstat', j.remote); } catch (e) { if (e.code === 2) absent = true; }
-                if (absent) { await call(s, 'rename', backup, j.remote); delete j.backupRemote; }
-              } catch {}
-              throw failure;
+              // Remember the old copy before the first rename can move it.
+              this.beforeEnqueue?.(this.items);
+            } catch (error) {
+              delete j.backupRemote;
+              throw error;
+            }
+            try {
+              await call(s, 'rename', j.remote, backup);
+              signal.throwIfAborted();
+              await call(s, 'rename', temp, j.remote);
+            } catch (error) {
+              try { await restorePreviousUpload(s, j); } catch {}
+              throw error;
             }
             try { await call(s, 'unlink', backup); delete j.backupRemote; } catch { /* Keep the old copy if cleanup is unavailable. */ }
           }

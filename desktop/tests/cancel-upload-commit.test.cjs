@@ -3,7 +3,7 @@ const test=require('node:test'),assert=require('node:assert/strict'),fs=require(
 const {Server,Transfers}=require('../src/core.cjs'),security=require('../src/security.cjs'),{fixture}=require('./fixture.cjs');
 async function connect(){
  const f=await fixture(),server=new Server(),local=fs.mkdtempSync(path.join(os.tmpdir(),'localls-upload-commit-'));
- try{const identity=await security.generateIdentity();fs.mkdirSync(path.join(f.root,'.ssh'));fs.writeFileSync(path.join(f.root,'.ssh/authorized_keys'),identity.publicKey+'\n',{mode:0o600});f.disablePasswords();await server.connect(f.profile,{method:'key',privateKey:identity.privateKey},f.fingerprint);return {f,server,local};}
+ try{const identity=await security.generateIdentity();fs.mkdirSync(path.join(f.root,'.ssh'));fs.writeFileSync(path.join(f.root,'.ssh/authorized_keys'),identity.publicKey+'\n',{mode:0o600});f.disablePasswords();await server.connect(f.profile,{method:'key',privateKey:identity.privateKey},f.fingerprint);return {f,server,local,identity};}
  catch(error){server.disconnect();await f.close();fs.rmSync(local,{recursive:true,force:true});throw error;}
 }
 function idle(queue){return new Promise(resolve=>queue.on('active',active=>{if(!active)resolve();}));}
@@ -54,6 +54,48 @@ test('cancel while checking the downloaded source prevents publication', async (
   assert.deepEqual(fs.readdirSync(local),[]);
  } finally {
   release?.();
+  server.disconnect();
+  await f.close();
+  fs.rmSync(local,{recursive:true,force:true});
+ }
+});
+
+test('a legacy overwrite retries after the connection drops while moving the original', async () => {
+ const {f,server,local,identity}=await connect();
+ const remote='/replace.bin', target=path.join(f.root,'replace.bin'), source=path.join(local,'replace.bin');
+ let previous, persistedBeforeRename;
+ const queue=new Transfers(server);
+ queue.beforeEnqueue=items=>{persistedBeforeRename=items.find(job=>job.backupRemote)?.backupRemote;};
+ try {
+  fs.writeFileSync(target,'original');
+  fs.writeFileSync(source,'replacement');
+  const legacy=server.sftp;
+  const rename=legacy.rename.bind(legacy);
+  legacy.rename=(from,to,callback)=>rename(from,to,(error,...args)=>{
+   if(!error&&from===remote&&to.endsWith('.previous')&&!previous){
+    previous=to;
+    server.client.destroy();
+    return;
+   }
+   callback(error,...args);
+  });
+  const first=idle(queue);
+  const [id]=queue.add([{direction:'upload',local:source,remote,overwrite:true,binding:f.fingerprint}]);
+  await bounded(first);
+  assert.ok(previous);
+  assert.equal(queue.items[0].state,'failed');
+  assert.equal(fs.readFileSync(path.join(f.root,path.posix.basename(previous)),'utf8'),'original');
+  assert.equal(fs.existsSync(target),false);
+  const savedBeforeDisconnect=persistedBeforeRename;
+  await server.connect(f.profile,{method:'key',privateKey:identity.privateKey},f.fingerprint);
+  const second=idle(queue);
+  queue.retry(id,f.fingerprint);
+  await bounded(second);
+  assert.equal(queue.items[1].state,'completed');
+  assert.equal(fs.readFileSync(target,'utf8'),'replacement');
+  assert.equal(fs.existsSync(path.join(f.root,path.posix.basename(previous))),false);
+  assert.equal(savedBeforeDisconnect,previous);
+ } finally {
   server.disconnect();
   await f.close();
   fs.rmSync(local,{recursive:true,force:true});
