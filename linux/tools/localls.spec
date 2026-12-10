@@ -29,6 +29,7 @@ tar -xzf %{SOURCE0}
 %install
 mkdir -p %{buildroot}/opt/localls %{buildroot}/usr/bin
 cp -a app/. %{buildroot}/opt/localls/
+chmod -R u+rwX,go+rX,go-w %{buildroot}/opt/localls
 chmod 4755 %{buildroot}/opt/localls/chrome-sandbox
 ln -s /opt/localls/localls %{buildroot}/usr/bin/localls
 install -D -m 0644 localls.desktop %{buildroot}/usr/share/applications/localls.desktop
