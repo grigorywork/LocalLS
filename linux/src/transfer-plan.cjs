@@ -55,7 +55,7 @@ function localUnique(folder, base, reserved) {
   for (let n = 0; n < 10000; n++) { const value = path.join(folder, n ? duplicate(base, n) : base); if (!fs.existsSync(value) && !reserved.has(value)) { reserved.add(value); return value; } }
   throw new Error('COPY_LIMIT');
 }
-async function planBatch({trees, sftp, canonical, binding}) {
+async function planBatch({trees, sftp, canonical, binding, archiveDirectory}) {
   if (trees.length < 2 || trees.some(tree => tree.source.directory || tree.files.length !== 1)) return null;
   const candidates = [];
   for (const tree of trees) {
@@ -76,7 +76,7 @@ async function planBatch({trees, sftp, canonical, binding}) {
     // Freeze the same inputs the per-file plan would have uploaded: a source
     // that moved between scan and packing falls back to the normal path.
     for (const item of candidates) verifySource({sourceSnapshot: item.snapshot});
-    archive = await batch.createArchive(entries);
+    archive = await batch.createArchive(entries, {directory: archiveDirectory});
     const remote = path.posix.join(canonical, batch.archiveName());
     return [{direction: 'upload', local: archive.file, remote, label: path.posix.basename(remote), overwrite: false, binding, sourceSnapshot: sourceSnapshot(archive.file), batch: {count: archive.count, total: archive.total, sources: entries.map(item => item.name)}}];
   } catch {
@@ -84,7 +84,7 @@ async function planBatch({trees, sftp, canonical, binding}) {
     return null;
   }
 }
-async function planUpload({files, folder, sftp, binding, allowed, confirmOverwrite, batchSmall = false, submit = jobs => jobs}) {
+async function planUpload({files, folder, sftp, binding, allowed, confirmOverwrite, batchSmall = false, archiveDirectory, submit = jobs => jobs}) {
   const step = budget(), trees = [], selected = [...new Map([...new Set(files)].map(p => { if (typeof p !== 'string' || p.length > 4096 || p.includes('\0')) throw new Error('BAD_FILES'); const st = fs.lstatSync(p); if (st.isSymbolicLink()) throw new Error('COPY_LINK'); const item = {path: allowed(p), directory: st.isDirectory()}; return [item.path, item]; })).values()];
   const roots = selected.filter(a => !selected.some(b => b !== a && b.directory && path.relative(b.path, a.path) !== '..' && !path.relative(b.path, a.path).startsWith('..' + path.sep) && !path.isAbsolute(path.relative(b.path, a.path))));
   async function scan(file, relative, depth, tree) {
@@ -103,7 +103,7 @@ async function planUpload({files, folder, sftp, binding, allowed, confirmOverwri
   let packed;
   try {
     if (batchSmall) {
-      packed = await planBatch({trees, sftp, canonical, binding});
+      packed = await planBatch({trees, sftp, canonical, binding, archiveDirectory});
       if (packed) return await submit(packed);
     }
     for (const tree of trees) {

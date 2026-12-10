@@ -113,10 +113,12 @@ test('the upload planner sends many small files as a single archive job', async 
     const one = path.join(box.source, 'one.txt'), two = path.join(box.source, 'two.txt');
     fs.writeFileSync(one, 'one'); fs.writeFileSync(two, 'two');
     const {planUpload} = require('../src/transfer-plan.cjs');
-    const jobs = await planUpload({files: [one, two], folder: '/dest', batchSmall: true, sftp: sftpStub(), binding: 'b', allowed: value => value, confirmOverwrite: async () => true});
+    const archiveDirectory = path.join(box.base, 'profile', 'transfer-cache');
+    const jobs = await planUpload({files: [one, two], folder: '/dest', batchSmall: true, archiveDirectory, sftp: sftpStub(), binding: 'b', allowed: value => value, confirmOverwrite: async () => true});
     assert.equal(jobs.length, 1);
     assert.equal(jobs[0].direction, 'upload');
     assert.equal(jobs[0].batch.count, 2);
+    assert.equal(path.dirname(jobs[0].local), archiveDirectory);
     assert.ok(jobs[0].remote.endsWith('.localls.zip'));
     const archive = path.join(box.base, 'received.zip');
     fs.copyFileSync(jobs[0].local, archive);

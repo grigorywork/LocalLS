@@ -4,6 +4,7 @@ const {app,BrowserWindow,ipcMain,dialog,Tray,Menu,nativeImage,safeStorage,shell,
 require('./runtime-policy.cjs').configureRuntime(app);
 protocol.registerSchemesAsPrivileged([{scheme:'localls-preview',privileges:{standard:true,secure:true,supportFetchAPI:true,stream:true}}]);
 const {FilePreview,previewConnection}=require('./file-preview.cjs');let previewStore;
+const {cleanupStale}=require('./file-batch.cjs');
 const fs=require('node:fs'); const path=require('node:path'); const {randomUUID}=require('node:crypto');
 const {profile,endpoint,name,remotePath,call,publicError,Server,Transfers}=require('./core.cjs');
 const security=require('./security.cjs');
@@ -28,6 +29,7 @@ let window, tray, quitting=false, settings, secretMemory={}, localRoot, connecti
 const server=new Server(); const transfers=new Transfers(server);
 const defaultSettings={profile:{host:'localhost',port:8022,user:'localls',folder:'/',fingerprint:''},pins:{},theme:'violet',light:false,glass:false,outline:'theme',appearanceVersion:2,shape:'rounded',route:'local',vpnHost:'',remember:false,authMethod:'key',role:'server'};
 if(app.commandLine.hasSwitch('user-data-dir'))app.setPath('userData',app.commandLine.getSwitchValue('user-data-dir'));
+const archiveDirectory=file('transfer-cache');
 function identityKey(){return authKey(profile(settings.profile));}
 function credential(p){if(settings.authMethod==='key'){const key=secrets()[identityKey()];if(!key?.privateKey)throw new Error('KEY_MISSING');return {method:'key',privateKey:key.privateKey,passphrase:key.passphrase||''};}return {method:'password',password:secrets()[authKey(p)]?.password||''};}
 function identityInfo(){const key=secrets()[identityKey()];if(!key?.privateKey)return {hasKey:false};try{return {hasKey:true,...security.inspectIdentity(key.privateKey,key.passphrase||'')};}catch{return {hasKey:false};}}
@@ -165,8 +167,13 @@ register('cancelAll',async()=>{
 });
 register('clearQueue',async()=>{
  if(planning)throw new Error('BUSY');if(!transfers.items.length)return 0;
- if(!await confirm(t('Очистить весь список передач?'),t('Незавершённые задания будут отменены, очередь и история очищены. Файлы на устройствах сохранятся.')))return null;
- return transfers.clearAll();
+ planning=true;
+ try{
+  if(!await confirm(t('Очистить весь список передач?'),t('Незавершённые задания будут отменены, очередь и история очищены. Файлы на устройствах сохранятся.')))return null;
+  const cleared=await transfers.clearAll();
+  await cleanupStale(archiveDirectory,0);
+  return cleared;
+ }finally{planning=false;}
 });
 register('previewOpen',async arg=>{
  if(!previewStore||!arg||typeof arg.path!=='string'||arg.path.length>4096)throw new Error('PREVIEW_FAILED');
@@ -204,7 +211,7 @@ register('upload',async arg=>{
  try{
  const batchSmall=files.length>1&&await server.supportsBatchUploads();
  if(server.sftp!==sftp)throw new Error('NOT_CONNECTED');
- return await require('./transfer-plan.cjs').planUpload({files,folder:arg.folder,sftp,batchSmall,binding:transferBinding(),allowed:allowedLocal,confirmOverwrite:label=>confirm(t('Заменить файл на сервере?'),label),submit:jobs=>enqueueTransfers(sftp,jobs)});}finally{planning=false;}
+ return await require('./transfer-plan.cjs').planUpload({files,folder:arg.folder,sftp,batchSmall,archiveDirectory,binding:transferBinding(),allowed:allowedLocal,confirmOverwrite:label=>confirm(t('Заменить файл на сервере?'),label),submit:jobs=>enqueueTransfers(sftp,jobs)});}finally{planning=false;}
 });
 register('mkdir',async arg=>{await call(server.requireSftp(),'mkdir',path.posix.join(remotePath(arg.folder),name(arg.name)));return true;});
 register('rename',async arg=>{busy();const old=remotePath(arg.path),target=path.posix.join(path.posix.dirname(old),name(arg.name));const s=server.requireSftp();try{await call(s,'lstat',target);throw new Error('EXISTS');}catch(e){if(e.code!==2)throw e;}if(!await confirm(t('Переименовать?'),`${path.posix.basename(old)} → ${arg.name}`))return false;await call(s,'rename',old,target);return true;});
@@ -258,8 +265,10 @@ server.on('closed',()=>{previewStore?.close();notify('connection',{connected:fal
 if(!app.requestSingleInstanceLock())app.quit();else{
 app.on('second-instance',()=>{window?.show();window?.restore();window?.focus();});
 app.whenReady().then(()=>{app.setDesktopName("localls.desktop");try{hostConfig=serverVault.readConfig(file('server.json'),{port:8022,user:'localls',root:path.join(app.getPath('userData'),'shared'),devices:[]});hostServer.restoreDevices(hostConfig.devices);}catch(error){hostConfigError=error.message;}const stored=read('settings.json',{});settings={...defaultSettings,...stored};setLanguage(settings.language);if(!Object.hasOwn(stored,'appearanceVersion')){settings.light=stored.theme?stored.theme!=='dark':false;settings.theme=stored.theme==='dark'?'violet':stored.theme||'violet';settings.appearanceVersion=2;}if(!Object.hasOwn(stored,'role'))settings.role=stored.profile?'client':'server';try{settings.profile=profile(settings.profile);effectiveProfile();}catch{settings={...defaultSettings};}localRoot=fs.realpathSync(fs.existsSync(app.getPath('downloads'))?app.getPath('downloads'):app.getPath('home'));transfers.restore(readTransferJournal());
-const retainedArchives=transfers.items.filter(job=>job.batch&&job.state!=='completed').map(job=>job.local);
-require('./file-batch.cjs').cleanupStale(undefined,undefined,retainedArchives).catch(()=>{});
+if(!queueJournalUnreadable){
+ const retainedArchives=transfers.items.filter(job=>job.batch&&job.state!=='completed').map(job=>job.local);
+ cleanupStale(archiveDirectory,undefined,retainedArchives).catch(()=>{});
+}
 nativeTheme.themeSource=settings.light?'light':'dark';
 try{previewStore=new FilePreview(file('preview-cache'));}catch{}
 protocol.handle('localls-preview',request=>previewStore?.response(request)||new Response(null,{status:404}));

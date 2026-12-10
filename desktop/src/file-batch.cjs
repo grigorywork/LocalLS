@@ -140,6 +140,7 @@ async function readAt(handle, buffer, position) {
 // entries: [{path, name}] already sanitised and unique. Returns the temp file.
 async function createArchive(entries, {directory = os.tmpdir()} = {}) {
   if (!Array.isArray(entries) || entries.length < 1 || entries.length > LIMITS.files) throw new Error('BATCH_FILES');
+  await fs.promises.mkdir(directory, {recursive: true, mode: 0o700});
   const file = path.join(directory, 'localls-batch-' + crypto.randomUUID() + '.zip');
   const handle = await fs.promises.open(file, 'wx', 0o600);
   const central = [];
@@ -330,7 +331,7 @@ async function extractArchive(archive, root) {
 function duplicate(base, n) { const ext = path.extname(base); return base.slice(0, base.length - ext.length) + ' (' + n + ')' + ext; }
 
 // Remove abandoned archives while keeping those referenced by retryable jobs.
-async function cleanupStale(directory = os.tmpdir(), maxAge = 6 * 60 * 60 * 1000, retained = []) {
+async function cleanupStale(directory, maxAge = 6 * 60 * 60 * 1000, retained = []) {
   const keep = new Set(retained.filter(file => typeof file === 'string').map(file => path.resolve(file)));
   let names = [];
   try { names = await fs.promises.readdir(directory); } catch { return 0; }
@@ -339,7 +340,13 @@ async function cleanupStale(directory = os.tmpdir(), maxAge = 6 * 60 * 60 * 1000
     if (!/^localls-batch-[0-9a-f-]{36}\.zip$/.test(name)) continue;
     const file = path.join(directory, name);
     if (keep.has(path.resolve(file))) continue;
-    try { if (Date.now() - (await fs.promises.lstat(file)).mtimeMs > maxAge) { await fs.promises.unlink(file); removed++; } } catch {}
+    try {
+      const stat = await fs.promises.lstat(file);
+      if (stat.isFile() && (maxAge === 0 || Date.now() - stat.mtimeMs > maxAge)) {
+        await fs.promises.unlink(file);
+        removed++;
+      }
+    } catch {}
   }
   return removed;
 }
