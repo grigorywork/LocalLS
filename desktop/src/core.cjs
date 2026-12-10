@@ -228,12 +228,15 @@ function retryableJob(job) {
   return job.state === 'failed' || job.state === 'cancelled';
 }
 class Transfers extends EventEmitter {
+  #channels = new WeakMap();
   constructor(server) { super(); this.server = server; this.items = []; this.running = false; this.current = null; this.traffic = new TrafficHistory();this.queueRate=new QueueRate(); }
   add(specs) {
     if (this.clearing) throw new Error('BUSY');
     if (!Array.isArray(specs) || specs.length > 1000 || this.pendingCount + specs.length > 1000) throw new Error('BAD_QUEUE');
     const jobs = specs.map(spec => ({ ...spec, id: crypto.randomUUID(), state: 'queued', bytes: 0, speed: 0, created: Date.now() }));
+    const channel = this.server.sftp;
     this.beforeEnqueue?.([...this.items, ...jobs]);
+    for (const job of jobs) this.#channels.set(job, channel);
     this.items.push(...jobs); this.publish(); this.drain(); return jobs.map(j => j.id);
   }
   get pendingCount() {
@@ -266,12 +269,12 @@ class Transfers extends EventEmitter {
   }
   summary(){return queueEstimate(this.items,this.queueRate.snapshot(),this.clearing);}
   publish() { this.emit('update', this.snapshot()); this.emit('traffic', {...this.traffic.snapshot(), pending: this.pendingCount,queue:this.summary()}); }
-  cancel(id) { const j = this.items.find(j => j.id === id); if (!j) return; if (j.state === 'queued') j.state = 'cancelled'; else j.controller?.abort(); this.publish(); }
+  cancel(id) { const j = this.items.find(j => j.id === id); if (!j) return; if (j.state === 'queued') { j.state = 'cancelled'; this.#channels.delete(j); } else j.controller?.abort(); this.publish(); }
   cancelAll() {
     let count=0;
     // Mark every waiting job before aborting the current one: drain must never
     // advance into another job while a bulk cancellation is being published.
-    for (const j of this.items) if (j.state==='queued') { j.state='cancelled';j.speed=0;j.finished=Date.now();count++; }
+    for (const j of this.items) if (j.state==='queued') { this.#channels.delete(j);j.state='cancelled';j.speed=0;j.finished=Date.now();count++; }
     for (const j of this.items) if (j.controller) { j.controller.abort();count++; }
     this.publish();return count;
   }
@@ -296,6 +299,8 @@ class Transfers extends EventEmitter {
   }
   async run(j) {
     let temp,localHandle,s,clientOwner,cancelTimer;
+    const queuedChannel = this.#channels.get(j);
+    this.#channels.delete(j);
     j.controller = new AbortController();const signal=j.controller.signal;
     // A silent peer can keep SSH open while never answering the stream's CLOSE.
     // Give an explicit cancellation a bounded cleanup window, then tear down only
@@ -306,7 +311,9 @@ class Transfers extends EventEmitter {
     let lastBytes = 0, lastAt = Date.now();
     const tick = setInterval(() => { const now = Date.now(); j.speed = (j.bytes-lastBytes)*1000/Math.max(1,now-lastAt); lastBytes=j.bytes; lastAt=now; this.publish(); }, 500);
     try {
-      s = this.server.requireSftp();
+      const currentChannel = this.server.requireSftp();
+      if (queuedChannel !== currentChannel) throw new Error('CONNECTION_CHANGED');
+      s = currentChannel;
       clientOwner=this.server.client;
       const guards = require('./transfer-plan.cjs');
       if (j.direction === 'download') guards.verifyDestination(j); else guards.verifySource(j);
