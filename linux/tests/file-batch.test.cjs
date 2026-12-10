@@ -223,3 +223,29 @@ test('an SFTP v3 server without the batch subsystem receives the original files'
     assert.ok(!fs.readdirSync(legacy.root).some(batch.isBatchName));
   } finally { client.disconnect(); await legacy.close(); box.close(); }
 });
+
+test('archive extraction preserves a file that arrives during publication', async () => {
+  const box = workspace();
+  const originalRename = fs.promises.rename, originalLink = fs.promises.link;
+  const destination = path.join(box.base, 'shared.txt');
+  function concurrentWrite(operation) {
+    return async (from, to) => {
+      if (to === destination) fs.writeFileSync(destination, 'concurrent file', {flag:'wx'});
+      return operation(from, to);
+    };
+  }
+  try {
+    const input = path.join(box.source, 'shared.txt');
+    fs.writeFileSync(input, 'archived file');
+    const archive = await batch.createArchive([{path:input,name:'shared.txt'}],{directory:box.base});
+    fs.promises.rename = concurrentWrite(originalRename);
+    fs.promises.link = concurrentWrite(originalLink);
+    await batch.extractArchive(archive.file, box.base);
+    assert.equal(fs.readFileSync(destination, 'utf8'), 'concurrent file');
+    assert.equal(fs.readFileSync(path.join(box.base, 'shared (1).txt'), 'utf8'), 'archived file');
+  } finally {
+    fs.promises.rename = originalRename;
+    fs.promises.link = originalLink;
+    box.close();
+  }
+});

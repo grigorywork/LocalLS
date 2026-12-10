@@ -193,6 +193,36 @@ function inside(root, target) {
   return relative === '' || relative !== '..' && !relative.startsWith('..' + path.sep) && !path.isAbsolute(relative);
 }
 
+async function digestFile(file) {
+  const digest = crypto.createHash('sha256');
+  for await (const chunk of fs.createReadStream(file)) digest.update(chunk);
+  return digest.digest('hex');
+}
+
+async function publishEntry(entry, folder) {
+  const base = entry.parts.at(-1);
+  for (let n = 0; n < 10000; n++) {
+    const target = path.join(folder, n ? duplicate(base, n) : base);
+    try {
+      try { await fs.promises.link(entry.stagedFile, target); }
+      catch (error) {
+        if (!['EPERM', 'ENOTSUP', 'EOPNOTSUPP'].includes(error.code)) throw error;
+        await fs.promises.copyFile(entry.stagedFile, target, fs.constants.COPYFILE_EXCL);
+      }
+      return target;
+    } catch (error) {
+      if (error.code !== 'EEXIST') throw error;
+      try {
+        const existing = await fs.promises.lstat(target);
+        if (existing.isFile() && existing.size === entry.size && await digestFile(target) === entry.digest) return null;
+      } catch (inspection) {
+        if (inspection.code !== 'ENOENT') throw inspection;
+      }
+    }
+  }
+  throw new Error('BATCH_DESTINATION');
+}
+
 // extractArchive(archive, root): the archive must live under root, and every
 // entry is staged in a hidden sibling directory before it is published.
 async function extractArchive(archive, root) {
@@ -258,7 +288,7 @@ async function extractArchive(archive, root) {
       if (data.length !== entry.expanded || crc32(data) !== entry.crc) throw new Error('BATCH_DATA');
       const stagedFile = path.join(staging, crypto.randomUUID());
       await fs.promises.writeFile(stagedFile, data, {mode: 0o600});
-      staged.push({parts: entry.parts, stagedFile, size: data.length, data});
+      staged.push({parts: entry.parts, stagedFile, size: data.length, digest: crypto.createHash('sha256').update(data).digest('hex')});
     }
     await handle.close();
     const files = [];
@@ -266,13 +296,8 @@ async function extractArchive(archive, root) {
       const folder = path.join(path.dirname(archiveReal), ...entry.parts.slice(0, -1));
       await fs.promises.mkdir(folder, {recursive: true});
       if (!inside(rootReal, fs.realpathSync(folder))) throw new Error('BATCH_ENTRY');
-      let target = path.join(folder, entry.parts[entry.parts.length - 1]);
-      for (let n = 1; fs.existsSync(target) && n < 10000; n++) {
-        if (fs.lstatSync(target).isFile() && fs.statSync(target).size === entry.size && fs.readFileSync(target).equals(entry.data)) { target = null; break; }
-        target = path.join(folder, duplicate(entry.parts[entry.parts.length - 1], n));
-      }
-      if (target) { await fs.promises.rename(entry.stagedFile, target); files.push({name: path.basename(target), relative: path.relative(rootReal, target).split(path.sep).join('/'), size: entry.size}); }
-      else await fs.promises.unlink(entry.stagedFile).catch(() => {});
+      const target = await publishEntry(entry, folder);
+      if (target) files.push({name: path.basename(target), relative: path.relative(rootReal, target).split(path.sep).join('/'), size: entry.size});
     }
     await fs.promises.rm(staging, {recursive: true, force: true}); staging = null;
     await fs.promises.unlink(archiveReal);
