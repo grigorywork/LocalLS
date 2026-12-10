@@ -26,3 +26,23 @@ test('declining existing-file replacements preserves data and queues no writes',
 test('cross-folder downloads preserve both same-named files without replacing a local file',async()=>{
  const h=await setup();try{for(const [folder,value]of [['a','first'],['b','second']]){fs.mkdirSync(path.join(h.root,folder));fs.writeFileSync(path.join(h.root,folder,'same.bin'),value);}const dest=path.join(h.folder,'downloads');fs.mkdirSync(dest);fs.writeFileSync(path.join(dest,'same.bin'),'existing');const jobs=await planDownload({files:['/a/same.bin','/b/same.bin'],folder:dest,sftp:h.client.sftp});await run(h,jobs);assert.equal(fs.readFileSync(path.join(dest,'same.bin'),'utf8'),'existing');assert.equal(fs.readFileSync(path.join(dest,'same (1).bin'),'utf8'),'first');assert.equal(fs.readFileSync(path.join(dest,'same (2).bin'),'utf8'),'second');}finally{await h.close();}
 });
+
+test('an overwrite confirmation does not cover a destination modified before upload', async () => {
+  const h = await setup();
+  try {
+    const target = path.join(h.root, 'replace.txt');
+    fs.writeFileSync(target, 'existing');
+    const file = h.source('a', 'replace.txt', 'planned upload');
+    const jobs = await upload(h, [file], async () => true);
+    fs.writeFileSync(target, 'newer version created after approval');
+    const queue = new Transfers(h.client);
+    const finished = new Promise(resolve => queue.on('active', active => { if (!active) resolve(); }));
+    queue.add(jobs);
+    await finished;
+    assert.equal(queue.items[0].state, 'failed');
+    assert.equal(fs.readFileSync(target, 'utf8'), 'newer version created after approval');
+    assert.deepEqual(fs.readdirSync(h.root), ['replace.txt']);
+  } finally {
+    await h.close();
+  }
+});

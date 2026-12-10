@@ -39,7 +39,7 @@ function safeDownloadName(value) {
   return value;
 }
 function publicError(err) {
-  const known={PREVIEW_FORMAT:t('Просмотр доступен для фото, видео, аудио и PDF.'),PREVIEW_LARGE:t('Для просмотра файла больше 128 МБ сначала скачай его на компьютер.'),PREVIEW_CHANGED:t('Файл изменился. Открой просмотр ещё раз.'),PREVIEW_CANCELLED:t('Просмотр закрыт.'),PREVIEW_TIMEOUT:t('Сервер не ответил при подготовке просмотра.'),PREVIEW_FAILED:t('Не удалось подготовить просмотр файла.'),PASSWORD_LONG:t('Пароль: максимум 4096 символов.'),CONNECTION_CHANGED:t('Параметры подключения изменились. Подключитесь заново.'),QUEUE_STORE:t('Не удалось сохранить очередь. Освободи место в папке приложения и повтори.'),COPY_LINK:t('Передача ссылок и специальных файлов не поддерживается. Выбери обычные файлы или папки без ссылок.'),COPY_LIMIT:t('Слишком большая папка или истекло время подготовки. За один раз можно выбрать до 1000 элементов и 48 уровней.'),COPY_FOLDER_CHANGED:t('Выбранная папка изменилась. Выбери её заново; прежние файлы сохранены.'),SCAN_TIMEOUT:t('Сервер не ответил при подготовке папки. Проверь соединение и повтори.'),RETRY_PROFILE:t('Подключись к прежнему серверу для повтора. Старые задания без привязки к ключу выбери заново.'),CLIENT_VAULT_UNREADABLE:t('Сохранённое хранилище доступа не удалось открыть. Ключи не заменены; восстанови доступ к защищённому хранилищу Windows.'),SERVER_VAULT_REQUIRED:t('Защищённое хранилище Windows недоступно. Ключ сервера не создан.'),SERVER_VAULT_UNREADABLE:t('Не удалось открыть прежний ключ сервера. Он сохранён без замены; восстанови доступ к защищённому хранилищу Windows.'),SERVER_VAULT_WRITE:t('Не удалось сохранить ключ сервера. Проверь доступ к папке приложения.'),SERVER_CONFIG_UNREADABLE:t('Не удалось прочитать настройки сервера. Прежние устройства и данные не сброшены.'),SERVER_STOP_FIRST:t('Сначала останови сервер для изменения его параметров.'),SERVER_NO_NETWORK:t('Подключи компьютер к локальной сети, чтобы показать QR-код.'),DEVICE_LIMIT:t('Уже разрешено десять устройств. Сначала отзови доступ одного из них.'),PORT_BUSY:t('Этот порт уже занят. Выбери другой в настройках сервера.'),SOURCE_CHANGED:t('Исходный файл изменился. Повторите передачу.'),QR_VAULT_UNREADABLE:t('Сохранённое хранилище ключей не удалось открыть. Прежние ключи не заменены; восстанови доступ к системному хранилищу.'),QR_INVALID:t('Это не QR подключения к серверу LocalLS.'),QR_EXPIRED:t('QR истёк. Обнови его на телефоне-сервере.'),QR_IMAGE_INVALID:t('На изображении не найден читаемый QR LocalLS. Выбери чёткое фото или скриншот.'),QR_VAULT_REQUIRED:t('Системное защищённое хранилище недоступно. Включи его, чтобы сохранить привязку без повторного QR.'),KEY_INVALID:t('Ключ не распознан или неверна парольная фраза.'),KEY_WEAK:t('Используйте RSA не менее 3072 бит или Ed25519/ECDSA.'),KEY_UNSUPPORTED:t('Тип SSH-ключа не поддерживается.'),KEY_GENERATION_FAILED:t('Не удалось создать SSH-ключ.'),KEY_REMOTE_UNSAFE:t('Папка .ssh или authorized_keys имеет небезопасный тип или размер.'),KEY_MISSING:t('Создайте или импортируйте SSH-ключ в разделе безопасности.'),KEY_BOOTSTRAP_REQUIRED:t('Для установки публичного ключа введите действующий пароль сервера.'),NOT_CONNECTED:t('Сначала подключитесь к SSH-серверу.'),FILES_ONLY:t('Для передачи выберите файлы внутри папки.'),DEST_EXISTS:t('Файл с таким именем уже существует.'),EXISTS:t('Это имя уже занято.'),NO_KEY:t('Не удалось получить ключ SSH-сервера.')};
+  const known={PREVIEW_FORMAT:t('Просмотр доступен для фото, видео, аудио и PDF.'),PREVIEW_LARGE:t('Для просмотра файла больше 128 МБ сначала скачай его на компьютер.'),PREVIEW_CHANGED:t('Файл изменился. Открой просмотр ещё раз.'),PREVIEW_CANCELLED:t('Просмотр закрыт.'),PREVIEW_TIMEOUT:t('Сервер не ответил при подготовке просмотра.'),PREVIEW_FAILED:t('Не удалось подготовить просмотр файла.'),PASSWORD_LONG:t('Пароль: максимум 4096 символов.'),CONNECTION_CHANGED:t('Параметры подключения изменились. Подключитесь заново.'),QUEUE_STORE:t('Не удалось сохранить очередь. Освободи место в папке приложения и повтори.'),COPY_LINK:t('Передача ссылок и специальных файлов не поддерживается. Выбери обычные файлы или папки без ссылок.'),COPY_LIMIT:t('Слишком большая папка или истекло время подготовки. За один раз можно выбрать до 1000 элементов и 48 уровней.'),COPY_FOLDER_CHANGED:t('Выбранная папка изменилась. Выбери её заново; прежние файлы сохранены.'),SCAN_TIMEOUT:t('Сервер не ответил при подготовке папки. Проверь соединение и повтори.'),RETRY_PROFILE:t('Подключись к прежнему серверу для повтора. Старые задания без привязки к ключу выбери заново.'),CLIENT_VAULT_UNREADABLE:t('Сохранённое хранилище доступа не удалось открыть. Ключи не заменены; восстанови доступ к защищённому хранилищу Windows.'),SERVER_VAULT_REQUIRED:t('Защищённое хранилище Windows недоступно. Ключ сервера не создан.'),SERVER_VAULT_UNREADABLE:t('Не удалось открыть прежний ключ сервера. Он сохранён без замены; восстанови доступ к защищённому хранилищу Windows.'),SERVER_VAULT_WRITE:t('Не удалось сохранить ключ сервера. Проверь доступ к папке приложения.'),SERVER_CONFIG_UNREADABLE:t('Не удалось прочитать настройки сервера. Прежние устройства и данные не сброшены.'),SERVER_STOP_FIRST:t('Сначала останови сервер для изменения его параметров.'),SERVER_NO_NETWORK:t('Подключи компьютер к локальной сети, чтобы показать QR-код.'),DEVICE_LIMIT:t('Уже разрешено десять устройств. Сначала отзови доступ одного из них.'),PORT_BUSY:t('Этот порт уже занят. Выбери другой в настройках сервера.'),SOURCE_CHANGED:t('Исходный файл изменился. Повторите передачу.'),QR_VAULT_UNREADABLE:t('Сохранённое хранилище ключей не удалось открыть. Прежние ключи не заменены; восстанови доступ к системному хранилищу.'),QR_INVALID:t('Это не QR подключения к серверу LocalLS.'),QR_EXPIRED:t('QR истёк. Обнови его на телефоне-сервере.'),QR_IMAGE_INVALID:t('На изображении не найден читаемый QR LocalLS. Выбери чёткое фото или скриншот.'),QR_VAULT_REQUIRED:t('Системное защищённое хранилище недоступно. Включи его, чтобы сохранить привязку без повторного QR.'),KEY_INVALID:t('Ключ не распознан или неверна парольная фраза.'),KEY_WEAK:t('Используйте RSA не менее 3072 бит или Ed25519/ECDSA.'),KEY_UNSUPPORTED:t('Тип SSH-ключа не поддерживается.'),KEY_GENERATION_FAILED:t('Не удалось создать SSH-ключ.'),KEY_REMOTE_UNSAFE:t('Папка .ssh или authorized_keys имеет небезопасный тип или размер.'),KEY_MISSING:t('Создайте или импортируйте SSH-ключ в разделе безопасности.'),KEY_BOOTSTRAP_REQUIRED:t('Для установки публичного ключа введите действующий пароль сервера.'),NOT_CONNECTED:t('Сначала подключитесь к SSH-серверу.'),FILES_ONLY:t('Для передачи выберите файлы внутри папки.'),DEST_EXISTS:t('Файл с таким именем уже существует.'),DEST_CHANGED:t('Файл на сервере изменился. Выберите его заново перед заменой.'),EXISTS:t('Это имя уже занято.'),NO_KEY:t('Не удалось получить ключ SSH-сервера.')};
   if(known[err?.message])return known[err.message];
   if (err?.code === 'HOST_KEY_CHANGED') return t('Ключ сервера изменился. Подключение заблокировано.');
   if (err?.code === 'ABORT_ERR' || err?.name === 'AbortError') return t('Передача отменена');
@@ -242,23 +242,31 @@ function retainJobs(entries) {
     .slice(-(MAX_JOURNAL_JOBS - priority.size)));
   return entries.filter(job => priority.has(job) || history.has(job));
 }
-async function remoteFileExists(channel, remote) {
+async function remoteFileStat(channel, remote) {
   let stat;
   try {
     stat = await call(channel, 'lstat', remote);
   } catch (error) {
-    if (error.code === 2) return false;
+    if (error.code === 2) return null;
     throw error;
   }
   if (!stat.isFile() || stat.isSymbolicLink()) throw new Error('DEST_EXISTS');
-  return true;
+  return stat;
+}
+async function verifyOverwriteTarget(channel, job) {
+  const target = await remoteFileStat(channel, job.remote);
+  const expected = job.overwriteSnapshot;
+  if (expected && (!target || target.size !== expected.size || target.mtime !== expected.mtime)) {
+    throw new Error('DEST_CHANGED');
+  }
+  return target;
 }
 async function restorePreviousUpload(channel, job, signal) {
   const backup = job.backupRemote;
   if (!/^\.localls-[0-9a-f-]{36}\.previous$/.test(path.posix.basename(backup)) ||
       path.posix.dirname(backup) !== path.posix.dirname(job.remote)) throw new Error('DEST_EXISTS');
-  if (await remoteFileExists(channel, backup)) {
-    if (await remoteFileExists(channel, job.remote)) throw new Error('DEST_EXISTS');
+  if (await remoteFileStat(channel, backup)) {
+    if (await remoteFileStat(channel, job.remote)) throw new Error('DEST_EXISTS');
     signal?.throwIfAborted();
     await call(channel, 'rename', backup, job.remote);
   }
@@ -417,11 +425,13 @@ class Transfers extends EventEmitter {
         // Once the server commits that RPC, a late cancel must not claim rollback.
         // The final path is selected and confirmed in main before enqueueing.
         if (j.overwrite) {
+          if (j.overwriteSnapshot) await verifyOverwriteTarget(s, j);
+          signal.throwIfAborted();
           try { await call(s, 'ext_openssh_rename', temp, j.remote); }
           catch (error) {
             // Fall back only when the server or ssh2 explicitly rejects the extension.
             if (error.code !== 8 && error.message !== 'Server does not support this extended request') throw error;
-            if (!await remoteFileExists(s, j.remote)) throw new Error('DEST_EXISTS');
+            if (!await verifyOverwriteTarget(s, j)) throw new Error('DEST_EXISTS');
             signal.throwIfAborted();
             const backup = path.posix.join(path.posix.dirname(j.remote), '.localls-' + crypto.randomUUID() + '.previous');
             j.backupRemote = backup;

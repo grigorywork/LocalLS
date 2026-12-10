@@ -108,12 +108,18 @@ async function planUpload({files, folder, sftp, binding, allowed, confirmOverwri
         // Earlier files are still only planned: reserve their paths as well as
         // directories so later selections cannot replace a sibling in this batch.
         if (reserved.has(remote)) remote = await remoteUnique(sftp, canonical, base, reserved);
-        let overwrite = false;
-        try { const existing = await timed(sftp, 'lstat', remote); if (!existing.isFile() || existing.isSymbolicLink()) throw new Error('DEST_EXISTS'); overwrite = true; } catch (error) { if (error.code !== 2) throw error; }
+        let overwriteSnapshot;
+        try {
+          const existing = await timed(sftp, 'lstat', remote);
+          if (!existing.isFile() || existing.isSymbolicLink()) throw new Error('DEST_EXISTS');
+          overwriteSnapshot = {size: existing.size, mtime: existing.mtime};
+        } catch (error) {
+          if (error.code !== 2) throw error;
+        }
         const label = path.posix.basename(remote);
-        if (overwrite && !await confirmOverwrite(label)) continue;
+        if (overwriteSnapshot && !await confirmOverwrite(label)) continue;
         reserved.add(remote);
-        jobs.push({direction:'upload', local:tree.source.path, remote, label, overwrite, binding, sourceSnapshot:tree.files[0].snapshot, sourceRoot:identity(path.dirname(tree.source.path))});
+        jobs.push({direction:'upload', local:tree.source.path, remote, label, overwrite: Boolean(overwriteSnapshot), overwriteSnapshot, binding, sourceSnapshot:tree.files[0].snapshot, sourceRoot:identity(path.dirname(tree.source.path))});
         continue;
       }
       const destination = await remoteUnique(sftp, canonical, base, reserved), sourceRoot = identity(tree.source.path);

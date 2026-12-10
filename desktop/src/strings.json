@@ -1481,6 +1481,7 @@
   "Файл не подходит: нужен профиль LocalLS до 8 КБ с корректными адресами и портами": "File not appropriate: Need a LocalLS profile up to 8 kB with correct addresses and ports",
   "Файл недоступен": "File not available",
   "Файл недоступен. Обнови список.": "File not available. Update the list.",
+  "Файл на сервере изменился. Выберите его заново перед заменой.": "The file on the server changed. Select it again before replacing it.",
   "Файл с таким именем уже существует.": "A file with that name already exists.",
   "Файл слишком большой": "File Too Large",
   "Файл содержит адреса, пользователя и порты. SSH-ключи, пароль, токен агента и доверенные отпечатки не переносятся. После импорта проверь сервер и настрой доступ по ключу. Сначала сохрани изменения на главном экране.": "The file contains addresses, users and ports. The SSH keys, password, agent current and trusted prints are not transferred. After import, check the server and key access settings. First, save the changes on the main screen.",
