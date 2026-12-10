@@ -339,9 +339,12 @@ final class SftpClient {
             try(OutputStream out=metered(c.sftp.put(literal(temp),monitor((n,total)->{
                 count[0]=base+n;keep[0]=keep[0]&&(progress==null||progress.onProgress(base+n,size));return keep[0];
             },size<0?0:Math.max(0,size-offset)),offset>0?ChannelSftp.RESUME:ChannelSftp.OVERWRITE))){
-                byte[] block=new byte[32768];int n;while((n=input.read(block))!=-1){VerifiedCopy.check();if(!keep[0])throw new java.io.InterruptedIOException();out.write(block,0,n);}
+                byte[] block=new byte[32768];int n;while((n=input.read(block))!=-1){VerifiedCopy.check();if(!keep[0])throw transferCancelled(null);out.write(block,0,n);}
+            } catch (java.io.IOException error) {
+                if (!keep[0] || Thread.currentThread().isInterrupted()) throw transferCancelled(error);
+                throw error;
             }
-            VerifiedCopy.check();if(!keep[0])throw new java.io.InterruptedIOException();
+            VerifiedCopy.check();if(!keep[0])throw transferCancelled(null);
             RemoteEntry finished=entry(temp);if(finished==null||(size>=0&&finished.size!=size)||finished.size!=count[0])throw new java.io.IOException(AppText.tr("Исходный файл изменился"));
             String hash=VerifiedCopy.hex(digest.digest());
             if(verify&&!hash.equals(checksum(temp)))throw new java.io.IOException(AppText.tr("SHA-256 копии не совпадает"));
@@ -368,6 +371,11 @@ final class SftpClient {
                 if(saved!=null)c.sftp.rm(literal(backup));
             }
         }
+        private static java.io.InterruptedIOException transferCancelled(Throwable cause) {
+            java.io.InterruptedIOException cancelled = new java.io.InterruptedIOException(AppText.tr("Передача отменена"));
+            if (cause != null) cancelled.initCause(cause);
+            return cancelled;
+        }
         private static final class ResumeCancelled extends RuntimeException{}
         void read(String path,OutputStream out,ProgressCallback progress)throws Exception{
             if(Thread.currentThread().isInterrupted())throw new java.io.InterruptedIOException(AppText.tr("Передача отменена"));
@@ -393,8 +401,7 @@ final class SftpClient {
                     }
                 }catch(java.io.IOException error){
                     if(!keepGoing[0] || Thread.currentThread().isInterrupted()){
-                        java.io.InterruptedIOException cancelled=new java.io.InterruptedIOException(AppText.tr("Передача отменена"));
-                        cancelled.initCause(error);throw cancelled;
+                        throw transferCancelled(error);
                     }
                     if(error.getCause() instanceof com.jcraft.jsch.SftpException)throw (com.jcraft.jsch.SftpException)error.getCause();
                     throw new com.jcraft.jsch.SftpException(ChannelSftp.SSH_FX_FAILURE,AppText.tr("Передача не завершена"),error);

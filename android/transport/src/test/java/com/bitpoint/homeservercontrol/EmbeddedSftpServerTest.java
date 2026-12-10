@@ -135,6 +135,34 @@ public class EmbeddedSftpServerTest {
             }
         }
     }
+    @Test public void userCancelledResumableUploadRetainsOnlyThePartialFile() throws Exception {
+        Path root = temp.newFolder().toPath();
+        byte[] contents = new byte[256 * 1024 + 3];
+        new java.util.Random(391).nextBytes(contents);
+        String name = "resumable.bin", target = "/" + name, part = ".localls-upload-cancel.part";
+        SshCredentials key = SshCredentials.key(new String(clientPrivate, java.nio.charset.StandardCharsets.UTF_8), "");
+        try (EmbeddedSftpServer server = new EmbeddedSftpServer()) {
+            int port = server.start("127.0.0.1", 0, "localls", EmbeddedSftpServer.authorizedKey(clientPublic), host, root);
+            String pin = EmbeddedSftpServer.fingerprint(host);
+            try (SftpClient.TreeSession session = new SftpClient.TreeSession("127.0.0.1", port, "localls", key, pin)) {
+                try {
+                    session.writeResumable("/", name, new ByteArrayInputStream(contents), contents.length,
+                            (done, total) -> done < 65536, part, target, "keep", true, null);
+                    fail("Cancelled transfer completed");
+                } catch (InterruptedIOException expected) {
+                    assertFalse(Files.exists(root.resolve(name)));
+                    assertTrue(Files.size(root.resolve(part)) > 0);
+                }
+            }
+            try (SftpClient.TreeSession session = new SftpClient.TreeSession("127.0.0.1", port, "localls", key, pin)) {
+                assertEquals(target, session.writeResumable("/", name, new ByteArrayInputStream(contents), contents.length,
+                        (done, total) -> true, part, target, "keep", true, null));
+            }
+            assertArrayEquals(contents, Files.readAllBytes(root.resolve(name)));
+            assertFalse(Files.exists(root.resolve(part)));
+        }
+    }
+
     @Test public void resumableDownloadRetainsPartialAcrossNetworkLossAndNeverAcceptsBadPrefix()throws Exception{
         Path root=temp.newFolder().toPath();byte[] bytes=new byte[1024*1024+3];new java.util.Random(301).nextBytes(bytes);Files.write(root.resolve("source.bin"),bytes);File partial=temp.newFile();
         try(EmbeddedSftpServer server=new EmbeddedSftpServer()){
