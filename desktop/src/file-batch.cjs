@@ -119,6 +119,24 @@ function centralHeader(name, crc, size, packed, method, stamp, offset) {
   return Buffer.concat([head, nameBuffer]);
 }
 
+async function writeAt(handle, buffer, position) {
+  let offset = 0;
+  while (offset < buffer.length) {
+    const {bytesWritten} = await handle.write(buffer, offset, buffer.length - offset, position + offset);
+    if (!bytesWritten) throw new Error('BATCH_WRITE');
+    offset += bytesWritten;
+  }
+}
+
+async function readAt(handle, buffer, position) {
+  let offset = 0;
+  while (offset < buffer.length) {
+    const {bytesRead} = await handle.read(buffer, offset, buffer.length - offset, position + offset);
+    if (!bytesRead) throw new Error('BATCH_FORMAT');
+    offset += bytesRead;
+  }
+}
+
 // entries: [{path, name}] already sanitised and unique. Returns the temp file.
 async function createArchive(entries, {directory = os.tmpdir()} = {}) {
   if (!Array.isArray(entries) || entries.length < 1 || entries.length > LIMITS.files) throw new Error('BATCH_FILES');
@@ -141,13 +159,13 @@ async function createArchive(entries, {directory = os.tmpdir()} = {}) {
       const stamp = dosTime(info.mtime);
       const crc = crc32(data);
       const header = localHeader(entry.name, crc, data.length, packed.length, method, stamp);
-      await handle.write(header, 0, header.length, offset);
-      await handle.write(packed, 0, packed.length, offset + header.length);
+      await writeAt(handle, header, offset);
+      await writeAt(handle, packed, offset + header.length);
       central.push(centralHeader(entry.name, crc, data.length, packed.length, method, stamp, offset));
       offset += header.length + packed.length;
     }
     const directoryOffset = offset;
-    for (const record of central) { await handle.write(record, 0, record.length, offset); offset += record.length; }
+    for (const record of central) { await writeAt(handle, record, offset); offset += record.length; }
     const end = Buffer.alloc(22);
     end.writeUInt32LE(0x06054b50, 0);
     end.writeUInt16LE(0, 4);
@@ -157,7 +175,7 @@ async function createArchive(entries, {directory = os.tmpdir()} = {}) {
     end.writeUInt32LE(offset - directoryOffset, 12);
     end.writeUInt32LE(directoryOffset, 16);
     end.writeUInt16LE(0, 20);
-    await handle.write(end, 0, end.length, offset);
+    await writeAt(handle, end, offset);
     await handle.sync();
     return {file, bytes: offset + end.length, count: entries.length, total};
   } catch (error) {
@@ -236,13 +254,12 @@ async function extractArchive(archive, root) {
   try {
     const size = (await handle.stat()).size;
     if (!Number.isSafeInteger(size) || size < 22) throw new Error('BATCH_FORMAT');
-    const readAt = async (buffer, offset, length, position) => (await handle.read(buffer, offset, length, position)).bytesRead;
     const tail = Buffer.alloc(Math.min(size, 66 * 1024));
-    await readAt(tail, 0, tail.length, size - tail.length);
+    await readAt(handle, tail, size - tail.length);
     const end = readEOCD(tail);
     if (!end.count || end.count > LIMITS.entries || end.size > 8 * 1024 * 1024 || end.offset + end.size > size) throw new Error('BATCH_FORMAT');
     const directory = Buffer.alloc(end.size);
-    if (await readAt(directory, 0, end.size, end.offset) !== end.size) throw new Error('BATCH_FORMAT');
+    await readAt(handle, directory, end.offset);
     const entries = [];
     let at = 0, total = 0;
     while (entries.length < end.count) {
@@ -276,12 +293,14 @@ async function extractArchive(archive, root) {
     const staged = [];
     for (const entry of entries) {
       const head = Buffer.alloc(30);
-      if (entry.local + 30 > size || await readAt(head, 0, 30, entry.local) !== 30 || head.readUInt32LE(0) !== 0x04034b50) throw new Error('BATCH_FORMAT');
+      if (entry.local + head.length > size) throw new Error('BATCH_FORMAT');
+      await readAt(handle, head, entry.local);
+      if (head.readUInt32LE(0) !== 0x04034b50) throw new Error('BATCH_FORMAT');
       const nameLength = head.readUInt16LE(26), extraLength = head.readUInt16LE(28);
       const start = entry.local + 30 + nameLength + extraLength;
       if (start + entry.packed > size) throw new Error('BATCH_FORMAT');
       const raw = Buffer.alloc(entry.packed);
-      if (entry.packed && await readAt(raw, 0, entry.packed, start) !== entry.packed) throw new Error('BATCH_FORMAT');
+      await readAt(handle, raw, start);
       let data;
       try { data = entry.method === 0 ? raw : zlib.inflateRawSync(raw, {maxOutputLength: Math.max(1, entry.expanded)}); }
       catch { throw new Error('BATCH_DATA'); }

@@ -249,3 +249,30 @@ test('archive extraction preserves a file that arrives during publication', asyn
     box.close();
   }
 });
+
+test('archive writing and extraction tolerate short reads and writes', async () => {
+  const box = workspace(), open = fs.promises.open;
+  try {
+    const data = crypto.randomBytes(16384);
+    const input = path.join(box.source, 'photo.jpg');
+    fs.writeFileSync(input, data);
+    fs.promises.open = async (file, ...args) => {
+      const handle = await open(file, ...args);
+      if (typeof file === 'string' && /localls-batch-.*\.zip$/.test(file)) {
+        for (const operation of ['read', 'write']) {
+          const original = handle[operation].bind(handle);
+          handle[operation] = (buffer, offset, length, position) =>
+            original(buffer, offset, Math.min(length, 147), position);
+        }
+      }
+      return handle;
+    };
+    const archive = await batch.createArchive([{path:input,name:'photo.jpg'}],{directory:box.base});
+    assert.equal(fs.statSync(archive.file).size, archive.bytes);
+    await batch.extractArchive(archive.file, box.base);
+    assert.deepEqual(fs.readFileSync(path.join(box.base, 'photo.jpg')), data);
+  } finally {
+    fs.promises.open = open;
+    box.close();
+  }
+});
