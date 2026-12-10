@@ -164,7 +164,7 @@ test('the LocalLS receiver expands a published batch and removes the archive', a
     await call(client.sftp, 'writeFile', part, fs.readFileSync(archive.file));
     await call(client.sftp, 'rename', part, '/' + name);
     const end = Date.now() + 5000;
-    while (!fs.existsSync(path.join(f.root, 'two.txt')) && Date.now() < end) await new Promise(resolve => setTimeout(resolve, 20));
+    while ((!fs.existsSync(path.join(f.root, 'two.txt')) || fs.existsSync(path.join(f.root, name))) && Date.now() < end) await new Promise(resolve => setTimeout(resolve, 20));
     assert.equal(fs.readFileSync(path.join(f.root, 'one.txt'), 'utf8'), 'один');
     assert.equal(fs.readFileSync(path.join(f.root, 'two.txt'), 'utf8'), 'два');
     assert.equal(fs.existsSync(path.join(f.root, name)), false);
