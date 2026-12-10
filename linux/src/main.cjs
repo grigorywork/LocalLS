@@ -4,7 +4,7 @@ const {app,BrowserWindow,ipcMain,dialog,Tray,Menu,nativeImage,safeStorage,shell,
 require('./runtime-policy.cjs').configureRuntime(app);
 protocol.registerSchemesAsPrivileged([{scheme:'localls-preview',privileges:{standard:true,secure:true,supportFetchAPI:true,stream:true}}]);
 const {FilePreview,previewConnection}=require('./file-preview.cjs');let previewStore;
-const fs=require('node:fs'); const path=require('node:path');
+const fs=require('node:fs'); const path=require('node:path'); const {randomUUID}=require('node:crypto');
 const {profile,endpoint,name,remotePath,call,publicError,Server,Transfers}=require('./core.cjs');
 const security=require('./security.cjs');
 const pairing=require('./pairing.cjs');
@@ -22,7 +22,7 @@ let hostConfig,hostConfigError='',hostStarting=false;
 const hostServer=new EmbeddedServer({telemetry:localBattery,saveDevices:devices=>{const next={...hostConfig,devices};write('server.json',next);hostConfig=next;}});
 let qrRevision=0,qrProgress=null;
 const page=path.join(__dirname,'index.html'); const icon=path.join(__dirname,'../assets/icon.png');
-let securityBusy=false,clientVaultError=false,planning=false,queueWriteWarning=false;
+let securityBusy=false,clientVaultError=false,planning=false,queueWriteWarning=false,queueJournalUnreadable=false;
 const keyOperations=new Set(['generateIdentity','importIdentity','removeIdentity','installIdentity','importQrImage']);
 let window, tray, quitting=false, settings, secretMemory={}, localRoot, connecting=false;
 const server=new Server(); const transfers=new Transfers(server);
@@ -34,7 +34,7 @@ function identityInfo(){const key=secrets()[identityKey()];if(!key?.privateKey)r
 function authKey(p){return endpoint(p)+'@'+p.user;}
 function file(n){return path.join(app.getPath('userData'),n);}
 function read(n,fallback){try{return JSON.parse(fs.readFileSync(file(n),'utf8'));}catch{return fallback;}}
-function atomicFile(target,data){fs.mkdirSync(path.dirname(target),{recursive:true});const temp=target+'.'+require('node:crypto').randomUUID()+'.tmp';try{fs.writeFileSync(temp,data,{mode:0o600,flag:'wx'});fs.renameSync(temp,target);}finally{fs.rmSync(temp,{force:true});}}
+function atomicFile(target,data){fs.mkdirSync(path.dirname(target),{recursive:true});const temp=target+'.'+randomUUID()+'.tmp';try{fs.writeFileSync(temp,data,{mode:0o600,flag:'wx'});fs.renameSync(temp,target);}finally{fs.rmSync(temp,{force:true});}}
 function write(n,v){atomicFile(file(n),JSON.stringify(v,null,2));}
 function vaultAvailable(){return safeStorage.isEncryptionAvailable() && (process.platform==='win32' || safeStorage.getSelectedStorageBackend()!=='basic_text');}
 function secrets(){
@@ -221,11 +221,31 @@ register('installIdentity',async arg=>{busy();const info=identityInfo();if(!info
 register('tray',()=>{window.minimize();return true;});
 async function quitApp(){if((transfers.running||hostServer.snapshot().devices.some(d=>d.online))&&!await confirm(t('Завершить работу LocalLS?'),t('Передачи и подключения к серверу компьютера будут остановлены.')))return false;quitting=true;await hostServer.stop();for(const j of transfers.items)transfers.cancel(j.id);server.disconnect();app.quit();return true;}
 register('quit',quitApp);
-function journalJobs(items){return items.map(({controller,...job})=>job);}
-transfers.beforeEnqueue=items=>{try{write('history.json',journalJobs(items));queueWriteWarning=false;}catch{throw new Error('QUEUE_STORE');}};
+function readTransferJournal(){
+ try{
+  const entries=JSON.parse(fs.readFileSync(file('history.json'),'utf8'));
+  if(Array.isArray(entries))return entries;
+  queueJournalUnreadable=true;
+ }catch(error){
+  queueJournalUnreadable=error.code!=='ENOENT';
+ }
+ return [];
+}
+function writeTransferJournal(items){
+ if(queueJournalUnreadable){
+  const source=file('history.json');
+  let damaged;
+  try{damaged=fs.readFileSync(source);}
+  catch(error){if(error.code!=='ENOENT')throw error;}
+  if(damaged)atomicFile(source+'.unreadable-'+randomUUID(),damaged);
+  queueJournalUnreadable=false;
+ }
+ write('history.json',items.map(({controller,...job})=>job));
+}
+transfers.beforeEnqueue=items=>{try{writeTransferJournal(items);queueWriteWarning=false;}catch{throw new Error('QUEUE_STORE');}};
 transfers.on('checkpoint',items=>{
  if(!settings)return;
- try{write('history.json',journalJobs(items));queueWriteWarning=false;}
+ try{writeTransferJournal(items);queueWriteWarning=false;}
  catch{
   if(!queueWriteWarning)notify('notice',{message:t('Не удалось обновить журнал очереди. Освободи место в папке приложения; исходные файлы сохранены.')});
   queueWriteWarning=true;
@@ -237,7 +257,7 @@ transfers.on('active',active=>{if(active)clientPower.acquire();else clientPower.
 server.on('closed',()=>{previewStore?.close();notify('connection',{connected:false});});
 if(!app.requestSingleInstanceLock())app.quit();else{
 app.on('second-instance',()=>{window?.show();window?.restore();window?.focus();});
-app.whenReady().then(()=>{app.setDesktopName("localls.desktop");try{hostConfig=serverVault.readConfig(file('server.json'),{port:8022,user:'localls',root:path.join(app.getPath('userData'),'shared'),devices:[]});hostServer.restoreDevices(hostConfig.devices);}catch(error){hostConfigError=error.message;}const stored=read('settings.json',{});settings={...defaultSettings,...stored};setLanguage(settings.language);if(!Object.hasOwn(stored,'appearanceVersion')){settings.light=stored.theme?stored.theme!=='dark':false;settings.theme=stored.theme==='dark'?'violet':stored.theme||'violet';settings.appearanceVersion=2;}if(!Object.hasOwn(stored,'role'))settings.role=stored.profile?'client':'server';try{settings.profile=profile(settings.profile);effectiveProfile();}catch{settings={...defaultSettings};}localRoot=fs.realpathSync(fs.existsSync(app.getPath('downloads'))?app.getPath('downloads'):app.getPath('home'));transfers.restore(read('history.json',[]));
+app.whenReady().then(()=>{app.setDesktopName("localls.desktop");try{hostConfig=serverVault.readConfig(file('server.json'),{port:8022,user:'localls',root:path.join(app.getPath('userData'),'shared'),devices:[]});hostServer.restoreDevices(hostConfig.devices);}catch(error){hostConfigError=error.message;}const stored=read('settings.json',{});settings={...defaultSettings,...stored};setLanguage(settings.language);if(!Object.hasOwn(stored,'appearanceVersion')){settings.light=stored.theme?stored.theme!=='dark':false;settings.theme=stored.theme==='dark'?'violet':stored.theme||'violet';settings.appearanceVersion=2;}if(!Object.hasOwn(stored,'role'))settings.role=stored.profile?'client':'server';try{settings.profile=profile(settings.profile);effectiveProfile();}catch{settings={...defaultSettings};}localRoot=fs.realpathSync(fs.existsSync(app.getPath('downloads'))?app.getPath('downloads'):app.getPath('home'));transfers.restore(readTransferJournal());
 const retainedArchives=transfers.items.filter(job=>job.batch&&job.state!=='completed').map(job=>job.local);
 require('./file-batch.cjs').cleanupStale(undefined,undefined,retainedArchives).catch(()=>{});
 nativeTheme.themeSource=settings.light?'light':'dark';
