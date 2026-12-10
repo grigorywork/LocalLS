@@ -17,7 +17,17 @@ public class FileAppearanceTest {
  }
  @After public void cleanup(){TransferForegroundService.state=old;app.getResources().updateConfiguration(original,app.getResources().getDisplayMetrics());}
  private org.robolectric.android.controller.ActivityController<FilesActivity> screen(){return Robolectric.buildActivity(FilesActivity.class,new Intent(app,FilesActivity.class).putExtra("own_server",true)).create();}
- private void ready(FilesActivity a)throws Exception{long end=System.nanoTime()+TimeUnit.SECONDS.toNanos(8);while(System.nanoTime()<end){Shadows.shadowOf(Looper.getMainLooper()).idle();if(ReflectionHelpers.<Boolean>getField(a,"phoneReady")&&ReflectionHelpers.<Boolean>getField(a,"remoteReady"))return;Thread.sleep(5);}fail("File panes did not load");}
+ private void ready(FilesActivity a)throws Exception{
+  ShadowLooper main=Shadows.shadowOf(Looper.getMainLooper());
+  long end=System.nanoTime()+TimeUnit.SECONDS.toNanos(8);
+  while(System.nanoTime()<end){
+   if(ReflectionHelpers.<Boolean>getField(a,"phoneReady")&&ReflectionHelpers.<Boolean>getField(a,"remoteReady"))return;
+   // Process one callback so view work cannot keep draining the queue past the deadline.
+   if(main.isIdle())Thread.sleep(5);
+   else main.runOneTask();
+  }
+  fail("File panes did not load");
+ }
  @Test public void glassAndLightFilesFitSelectionAndTransferStates()throws Exception{
   int cases=0;
   for(int theme:new int[]{0,1,4})for(boolean glass:new boolean[]{false,true})for(float font:new float[]{1,2})for(int[] size:new int[][]{{360,640},{640,300},{1280,800},{800,1280}}){
