@@ -219,7 +219,15 @@ async function quitApp(){if((transfers.running||hostServer.snapshot().devices.so
 register('quit',quitApp);
 function journalJobs(items){return items.map(({controller,...job})=>job);}
 transfers.beforeEnqueue=items=>{try{write('history.json',journalJobs(items));queueWriteWarning=false;}catch{throw new Error('QUEUE_STORE');}};
-transfers.on('update',data=>{if(settings)try{write('history.json',journalJobs(transfers.items));queueWriteWarning=false;}catch{if(!queueWriteWarning)notify('notice',{message:t('Не удалось обновить журнал очереди. Освободи место в папке приложения; исходные файлы сохранены.')});queueWriteWarning=true;}notify('transfers',data);});
+transfers.on('checkpoint',items=>{
+ if(!settings)return;
+ try{write('history.json',journalJobs(items));queueWriteWarning=false;}
+ catch{
+  if(!queueWriteWarning)notify('notice',{message:t('Не удалось обновить журнал очереди. Освободи место в папке приложения; исходные файлы сохранены.')});
+  queueWriteWarning=true;
+ }
+});
+transfers.on('update',data=>notify('transfers',data));
 transfers.on('traffic',data=>notify('traffic',data));
 transfers.on('active',active=>{if(active)clientPower.acquire();else clientPower.release();});
 server.on('closed',()=>{previewStore?.close();notify('connection',{connected:false});});

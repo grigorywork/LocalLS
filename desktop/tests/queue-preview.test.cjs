@@ -80,3 +80,27 @@ test('closing a preview with a silent peer drains its private connection and cac
   assert.equal(h.client.client,original);assert.equal((await h.client.list('/')).entries[0].name,'silent.mp4');
  }finally{peer?.resume();await h.close();}
 });
+
+test('the persisted journal remains bounded and only checkpoints queue transitions', () => {
+  const queue = new Transfers({});
+  queue.running = true;
+  const running = {id:'running',state:'running',label:'older active job'};
+  queue.items = [running, ...Array.from({length:1500}, (_, id) => ({id, state:'completed'}))];
+  let accepted;
+  queue.beforeEnqueue = items => accepted = items;
+  const checkpoints = [];
+  queue.on('checkpoint', items => checkpoints.push(items.map(({id,state})=>({id,state}))));
+  const [added] = queue.add([{direction:'upload',label:'new pending job'}]);
+  assert.equal(accepted.length, 1200);
+  assert.ok(accepted.includes(running));
+  assert.ok(accepted.some(job => job.id === added && job.state === 'queued'));
+  queue.publish();
+  queue.publish();
+  assert.deepEqual(checkpoints, []);
+  queue.cancel(added);
+  assert.equal(checkpoints.length, 1);
+  assert.equal(checkpoints[0].length, 1200);
+  assert.ok(checkpoints[0].some(job => job.id === added && job.state === 'cancelled'));
+  assert.ok(checkpoints[0].some(job => job.id === 'running'));
+  assert.ok(queue.items.find(job => job.id === added)?.finished);
+});

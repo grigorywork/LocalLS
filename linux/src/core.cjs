@@ -221,23 +221,40 @@ class Server extends EventEmitter {
     });
   }
 }
+const MAX_PENDING_JOBS = 1000;
+const MAX_JOURNAL_JOBS = 1200;
 function pendingJob(job) {
   return job.state === 'queued' || job.state === 'running';
 }
 function retryableJob(job) {
   return job.state === 'failed' || job.state === 'cancelled';
 }
+function recoveredJob(job) {
+  return job.state === 'failed' && job.recovered;
+}
+function retainJobs(entries) {
+  if (entries.length <= MAX_JOURNAL_JOBS) return entries;
+  const unfinished = entries.filter(pendingJob).slice(-MAX_PENDING_JOBS);
+  const remaining = MAX_PENDING_JOBS - unfinished.length;
+  const recovered = remaining ? entries.filter(recoveredJob).slice(-remaining) : [];
+  const priority = new Set([...unfinished, ...recovered]);
+  const history = new Set(entries.filter(job => !pendingJob(job) && !priority.has(job))
+    .slice(-(MAX_JOURNAL_JOBS - priority.size)));
+  return entries.filter(job => priority.has(job) || history.has(job));
+}
 class Transfers extends EventEmitter {
   #channels = new WeakMap();
   constructor(server) { super(); this.server = server; this.items = []; this.running = false; this.current = null; this.traffic = new TrafficHistory();this.queueRate=new QueueRate(); }
   add(specs) {
     if (this.clearing) throw new Error('BUSY');
-    if (!Array.isArray(specs) || specs.length > 1000 || this.pendingCount + specs.length > 1000) throw new Error('BAD_QUEUE');
+    if (!Array.isArray(specs) || this.pendingCount + specs.length > MAX_PENDING_JOBS) throw new Error('BAD_QUEUE');
     const jobs = specs.map(spec => ({ ...spec, id: crypto.randomUUID(), state: 'queued', bytes: 0, speed: 0, created: Date.now() }));
     const channel = this.server.sftp;
-    this.beforeEnqueue?.([...this.items, ...jobs]);
+    const updated = retainJobs([...this.items, ...jobs]);
+    this.beforeEnqueue?.(updated);
     for (const job of jobs) this.#channels.set(job, channel);
-    this.items.push(...jobs); this.publish(); this.drain(); return jobs.map(j => j.id);
+    this.items = updated;
+    this.publish(); this.drain(); return jobs.map(j => j.id);
   }
   get pendingCount() {
     return this.items.filter(pendingJob).length;
@@ -252,31 +269,47 @@ class Transfers extends EventEmitter {
   }
   restore(journal) {
     const entries = Array.isArray(journal) ? journal.filter(job => job && ['completed','failed','cancelled','running','queued'].includes(job.state)) : [];
-    const unfinished = entries.filter(pendingJob).slice(-1000);
-    const recovered = entries.filter(job => job.state === 'failed' && job.recovered);
-    const capacity = 1000 - unfinished.length;
-    const pending = new Set([...unfinished, ...(capacity ? recovered.slice(-capacity) : [])]);
-    const history = new Set(entries.filter(job => !pendingJob(job) && !pending.has(job)).slice(-(1200 - pending.size)));
-    this.items = entries.filter(job => pending.has(job) || history.has(job)).map(job => pending.has(job)
+    this.items = retainJobs(entries).map(job => pendingJob(job)
       ? {...job, state:'failed', speed:0, error:t('Не завершено. Подключись к тому же серверу и нажми «Повторить».'), recovered:true}
       : job);
   }
   snapshot() {
     const active = this.items.filter(pendingJob).slice(0,100);
-    const recovered = this.items.filter(j => j.state === 'failed' && j.recovered);
-    const finished = this.items.filter(j => !pendingJob(j) && !(j.state === 'failed' && j.recovered)).slice(-100);
+    const recovered = this.items.filter(recoveredJob);
+    const finished = this.items.filter(j => !pendingJob(j) && !recoveredJob(j)).slice(-100);
     return [...active, ...recovered, ...finished].map(({controller, ...j}) => ({...j}));
   }
   summary(){return queueEstimate(this.items,this.queueRate.snapshot(),this.clearing);}
   publish() { this.emit('update', this.snapshot()); this.emit('traffic', {...this.traffic.snapshot(), pending: this.pendingCount,queue:this.summary()}); }
-  cancel(id) { const j = this.items.find(j => j.id === id); if (!j) return; if (j.state === 'queued') { j.state = 'cancelled'; this.#channels.delete(j); } else j.controller?.abort(); this.publish(); }
+  checkpoint() {
+    this.emit('checkpoint', this.items);
+  }
+  cancelQueued(job) {
+    this.#channels.delete(job);
+    job.state = 'cancelled';
+    job.speed = 0;
+    job.finished = Date.now();
+  }
+  cancel(id) {
+    const job = this.items.find(candidate => candidate.id === id);
+    if (!job) return;
+    if (job.state === 'queued') {
+      this.cancelQueued(job);
+      this.checkpoint();
+    } else {
+      job.controller?.abort();
+    }
+    this.publish();
+  }
   cancelAll() {
-    let count=0;
-    // Mark every waiting job before aborting the current one: drain must never
-    // advance into another job while a bulk cancellation is being published.
-    for (const j of this.items) if (j.state==='queued') { this.#channels.delete(j);j.state='cancelled';j.speed=0;j.finished=Date.now();count++; }
-    for (const j of this.items) if (j.controller) { j.controller.abort();count++; }
-    this.publish();return count;
+    const waiting = this.items.filter(job => job.state === 'queued');
+    // Mark waiting jobs before aborting the active transfer.
+    for (const job of waiting) this.cancelQueued(job);
+    if (waiting.length) this.checkpoint();
+    let count = waiting.length;
+    for (const job of this.items) if (job.controller) { job.controller.abort(); count++; }
+    this.publish();
+    return count;
   }
   async clearAll() {
     if(this.clearing)throw new Error('BUSY');this.clearing=true;
@@ -390,7 +423,7 @@ class Transfers extends EventEmitter {
       } else throw new Error('BAD_DIRECTION');
       j.state='completed'; j.finished=Date.now();
     } catch(err) { j.state=j.controller.signal.aborted?'cancelled':'failed'; j.error=publicError(err); j.finished=Date.now(); }
-    finally { clearInterval(tick); j.speed=0; await localHandle?.close().catch(()=>{}); if(temp) { if(j.direction==='download') await fs.promises.unlink(temp).catch(()=>{}); else if(s) await call(s,'unlink',temp).catch(()=>{}); } if(j.batch && j.state==='completed') await fs.promises.unlink(j.local).catch(()=>{}); clearTimeout(cancelTimer);signal.removeEventListener('abort',cancelCleanup);delete j.controller; this.publish(); }
+    finally { clearInterval(tick); j.speed=0; await localHandle?.close().catch(()=>{}); if(temp) { if(j.direction==='download') await fs.promises.unlink(temp).catch(()=>{}); else if(s) await call(s,'unlink',temp).catch(()=>{}); } if(j.batch && j.state==='completed') await fs.promises.unlink(j.local).catch(()=>{}); clearTimeout(cancelTimer);signal.removeEventListener('abort',cancelCleanup);delete j.controller; this.checkpoint(); this.publish(); }
   }
 }
 module.exports={profile,endpoint,fingerprint,name,remotePath,safeDownloadName,call,publicError,Server,Transfers};
