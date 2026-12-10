@@ -20,7 +20,7 @@ async function downloadData(sftp,remote,output,size,signal,progress){
   }
  }finally{if(handle)await call(sftp,'close',handle);}
 }
-async function uploadData(sftp,local,remote,size,signal,progress,onOpen){
+async function uploadData(sftp,local,remote,size,signal,progress,onOpen,contentHash){
  let input,handle;
  try{check(signal);input=await fs.promises.open(local,'r');handle=await call(sftp,'open',remote,'wx',0o600);onOpen?.();
   for(let position=0;position<size;position+=BLOCK*WINDOW){
@@ -28,6 +28,7 @@ async function uploadData(sftp,local,remote,size,signal,progress,onOpen){
    for(let i=0;i<WINDOW&&position+i*BLOCK<size;i++){
     check(signal);const offset=position+i*BLOCK,length=Math.min(BLOCK,size-offset),buffer=Buffer.allocUnsafe(length);let filled=0;
     while(filled<length){const {bytesRead}=await input.read(buffer,filled,length-filled,offset+filled);if(!bytesRead)throw new Error('SOURCE_CHANGED');filled+=bytesRead;}
+    contentHash?.update(buffer);
     blocks.push({buffer,offset,length});
    }
    check(signal);await batch(blocks.map(({buffer,offset,length})=>call(sftp,'write',handle,buffer,0,length,offset).then(()=>progress(length))));

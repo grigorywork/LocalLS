@@ -273,16 +273,47 @@ async function verifyOverwriteTarget(channel, job) {
   }
   return target;
 }
-async function restorePreviousUpload(channel, job, signal) {
+async function matchesPublishedUpload(channel, remote, target, expected, signal) {
+  if (target.size !== expected.size || !Number.isSafeInteger(expected.size) || expected.size < 0 ||
+      !/^[0-9a-f]{64}$/.test(expected.sha256)) return false;
+  const hash = crypto.createHash('sha256');
+  const output = {
+    write(buffer, start, length) {
+      hash.update(buffer.subarray(start, start + length));
+      return {bytesWritten: length};
+    }
+  };
+  await downloadData(channel, remote, output, expected.size, signal, () => {});
+  if (hash.digest('hex') !== expected.sha256) return false;
+  const after = await remoteFileStat(channel, remote);
+  return after?.size === target.size && after.mtime === target.mtime;
+}
+function clearLegacyReplacement(job) {
+  delete job.backupRemote;
+  delete job.legacyReplacement;
+}
+async function reconcilePreviousUpload(channel, job, signal, expected) {
   const backup = job.backupRemote;
   if (!/^\.localls-[0-9a-f-]{36}\.previous$/.test(path.posix.basename(backup)) ||
       path.posix.dirname(backup) !== path.posix.dirname(job.remote)) throw new Error('DEST_EXISTS');
-  if (await remoteFileStat(channel, backup)) {
-    if (await remoteFileStat(channel, job.remote)) throw new Error('DEST_EXISTS');
+  const previous = await remoteFileStat(channel, backup);
+  const target = (previous || expected) ? await remoteFileStat(channel, job.remote) : null;
+  if (target && expected && await matchesPublishedUpload(channel, job.remote, target, expected, signal)) {
+    // A lost rename reply can leave the published file and the original copy.
+    // Compare the contents before accepting the publication or discarding the original.
+    signal.throwIfAborted();
+    await discardInterruptedPart(channel, job, stagingPath(job));
+    if (previous) await call(channel, 'unlink', backup);
+    clearLegacyReplacement(job);
+    return true;
+  }
+  if (previous) {
+    if (target) throw new Error('DEST_EXISTS');
     signal?.throwIfAborted();
     await call(channel, 'rename', backup, job.remote);
   }
-  delete job.backupRemote;
+  clearLegacyReplacement(job);
+  return false;
 }
 function stagingPath(job) {
   const part = '.localls-' + job.stagingId + '.part';
@@ -417,6 +448,16 @@ class Transfers extends EventEmitter {
       s = currentChannel;
       clientOwner=this.server.client;
       const guards = require('./transfer-plan.cjs');
+      if (j.direction === 'upload' && !j.directory && j.backupRemote) {
+        const expected = j.legacyReplacement;
+        if (await reconcilePreviousUpload(s, j, signal, expected)) {
+          j.total = j.bytes = expected.size;
+          j.state = 'completed';
+          j.finished = Date.now();
+          return;
+        }
+        this.checkpoint();
+      }
       if (j.direction === 'download') guards.verifyDestination(j); else guards.verifySource(j);
       if (j.directory) {
         if (j.direction === 'upload') { const st = await call(s,'lstat',j.remote); if (!st.isDirectory() || st.isSymbolicLink()) throw new Error('COPY_FOLDER_CHANGED'); }
@@ -453,14 +494,11 @@ class Transfers extends EventEmitter {
         // Publication succeeded. Keep any staging cleanup in the finally block if it needs retrying.
         try { await fs.promises.unlink(temp); temp = null; } catch {}
       } else if (j.direction === 'upload') {
-        if (j.backupRemote) {
-          await restorePreviousUpload(s, j, signal);
-          this.checkpoint();
-        }
         const stat = await fs.promises.stat(j.local); if (!stat.isFile()) throw new Error('FILES_ONLY'); j.total = stat.size;
         const staged = stagingPath(j);
+        const contentHash = j.overwrite ? crypto.createHash('sha256') : null;
         await discardInterruptedPart(s, j, staged);
-        await uploadData(s,j.local,staged,j.total,signal,progress,()=>{temp=staged;});
+        await uploadData(s,j.local,staged,j.total,signal,progress,()=>{temp=staged;},contentHash);
         if (j.controller.signal.aborted) throw Object.assign(new Error('CANCELLED'),{name:'AbortError'});
         if (j.bytes !== j.total) throw new Error('SOURCE_CHANGED');
         guards.verifySource(j);
@@ -478,11 +516,12 @@ class Transfers extends EventEmitter {
             signal.throwIfAborted();
             const backup = path.posix.join(path.posix.dirname(j.remote), '.localls-' + crypto.randomUUID() + '.previous');
             j.backupRemote = backup;
+            j.legacyReplacement = {size: j.total, sha256: contentHash.digest('hex')};
             try {
               // Remember the old copy before the first rename can move it.
               this.beforeEnqueue?.(this.items);
             } catch (error) {
-              delete j.backupRemote;
+              clearLegacyReplacement(j);
               throw error;
             }
             try {
@@ -490,10 +529,10 @@ class Transfers extends EventEmitter {
               signal.throwIfAborted();
               await call(s, 'rename', temp, j.remote);
             } catch (error) {
-              try { await restorePreviousUpload(s, j); } catch {}
+              try { await reconcilePreviousUpload(s, j); } catch {}
               throw error;
             }
-            try { await call(s, 'unlink', backup); delete j.backupRemote; } catch { /* Keep the old copy if cleanup is unavailable. */ }
+            try { await call(s, 'unlink', backup); clearLegacyReplacement(j); } catch { /* Keep the old copy if cleanup is unavailable. */ }
           }
         }
         else { try { await call(s,'lstat',j.remote); throw new Error('DEST_EXISTS'); } catch(e) { if(e.code !== 2) throw e; } if (j.controller.signal.aborted) throw Object.assign(new Error('CANCELLED'),{name:'AbortError'}); await call(s,'rename',temp,j.remote); }

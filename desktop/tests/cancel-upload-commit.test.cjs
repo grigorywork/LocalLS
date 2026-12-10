@@ -102,6 +102,67 @@ test('a legacy overwrite retries after the connection drops while moving the ori
  }
 });
 
+for (const arrival of ['replacement', 'unrelated file']) {
+ test('a legacy retry verifies the '+arrival+' after losing the publication response', async () => {
+  const {f,server,local,identity}=await connect();
+  const remote='/replace.bin', target=path.join(f.root,'replace.bin'), source=path.join(local,'replace.bin');
+  const original=Buffer.from('original contents');
+  const replacement=Buffer.alloc(32781,42), unrelated=Buffer.alloc(replacement.length,43);
+  let saved, savedBeforeCommit;
+  const queue=new Transfers(server);
+  queue.beforeEnqueue=items=>{saved=JSON.stringify(items);};
+  queue.on('checkpoint',items=>{saved=JSON.stringify(items);});
+  try {
+   fs.writeFileSync(target,original);
+   fs.writeFileSync(source,replacement);
+   const channel=server.sftp;
+   const jobs=await require('../src/transfer-plan.cjs').planUpload({
+    files:[source],folder:'/',sftp:channel,binding:f.fingerprint,allowed:file=>file,confirmOverwrite:()=>true
+   });
+   const rename=channel.rename.bind(channel);
+   channel.rename=(from,to,callback)=>rename(from,to,(error,...args)=>{
+    if(!error&&to===remote&&from.endsWith('.part')){
+     savedBeforeCommit=saved;
+     server.client.destroy();
+     return;
+    }
+    callback(error,...args);
+   });
+   const first=idle(queue);
+   const [id]=queue.add(jobs);
+   await bounded(first);
+   assert.equal(queue.items[0].state,'failed');
+   const backup=path.join(f.root,path.posix.basename(queue.items[0].backupRemote));
+   assert.deepEqual(fs.readFileSync(backup),original);
+   assert.deepEqual(fs.readFileSync(target),replacement);
+   if(arrival==='unrelated file')fs.writeFileSync(target,unrelated);
+   fs.unlinkSync(source);
+
+   await server.connect(f.profile,{method:'key',privateKey:identity.privateKey},f.fingerprint);
+   const recovered=new Transfers(server);
+   recovered.restore(JSON.parse(savedBeforeCommit));
+   const second=idle(recovered);
+   const [retried]=recovered.retry(id,f.fingerprint);
+   await bounded(second);
+   const result=recovered.items.find(job=>job.id===retried);
+   if(arrival==='replacement'){
+    assert.equal(result.state,'completed',result.error);
+    assert.equal(result.bytes,replacement.length);
+    assert.deepEqual(fs.readFileSync(target),replacement);
+    assert.equal(fs.existsSync(backup),false);
+   }else{
+    assert.equal(result.state,'failed');
+    assert.deepEqual(fs.readFileSync(target),unrelated);
+    assert.deepEqual(fs.readFileSync(backup),original);
+   }
+  } finally {
+   server.disconnect();
+   await f.close();
+   fs.rmSync(local,{recursive:true,force:true});
+  }
+ });
+}
+
 test('a committed download stays complete when staging-file cleanup must be retried', async () => {
  const {f,server,local}=await connect();
  const unlink=fs.promises.unlink;
