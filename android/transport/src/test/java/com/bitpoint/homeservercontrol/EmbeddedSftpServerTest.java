@@ -235,9 +235,40 @@ public class EmbeddedSftpServerTest {
                 ByteArrayOutputStream copy=new ByteArrayOutputStream();tree.read(first,copy,(done,total)->true);assertArrayEquals(payload,copy.toByteArray());assertNull(received.poll(100,java.util.concurrent.TimeUnit.MILLISECONDS));
                 tree.write(folder,"файл.bin",new ByteArrayInputStream(new byte[]{9}),1,(done,total)->true);
                 assertEquals("Папка/файл (1).bin",received.poll(5,java.util.concurrent.TimeUnit.SECONDS));assertArrayEquals(payload,Files.readAllBytes(root.resolve("Папка/файл.bin")));
-                try{tree.write(folder,"cancel.bin",new ByteArrayInputStream(payload),0,(done,total)->false);fail("Cancelled unknown-length stream was published");}catch(java.io.InterruptedIOException expected){}
+                try{tree.write(folder,"cancel.bin",new ByteArrayInputStream(payload),-1,(done,total)->false);fail("Cancelled unknown-length stream was published");}catch(java.io.InterruptedIOException expected){}
                 assertFalse(Files.exists(root.resolve("Папка/cancel.bin")));assertNull(received.poll(100,java.util.concurrent.TimeUnit.MILLISECONDS));
                 for(RemoteEntry e:tree.list(folder))assertFalse(e.name.startsWith(".localls-upload-"));
+            }
+        }
+    }
+    @Test public void uploadsEnforceAnEmptySourceWhileKeepingUnknownSizeAvailable() throws Exception {
+        Path root = temp.newFolder().toPath();
+        byte[] bytes = {1, 2, 3};
+        String part = ".localls-upload-empty.part";
+        SshCredentials key = SshCredentials.key(new String(clientPrivate, java.nio.charset.StandardCharsets.UTF_8), "");
+        try (EmbeddedSftpServer server = new EmbeddedSftpServer()) {
+            int port = server.start("127.0.0.1", 0, "localls", EmbeddedSftpServer.authorizedKey(clientPublic), host, root);
+            String pin = EmbeddedSftpServer.fingerprint(host);
+            try (SftpClient.TreeSession session = new SftpClient.TreeSession("127.0.0.1", port, "localls", key, pin)) {
+                try {
+                    session.write("/", "changed.bin", new ByteArrayInputStream(bytes), 0, null);
+                    fail("Published data after planning an empty source");
+                } catch (com.jcraft.jsch.SftpException expected) {
+                    try (var files = Files.list(root)) { assertEquals(0, files.count()); }
+                }
+                try {
+                    session.writeResumable("/", "changed.bin", new ByteArrayInputStream(bytes), 0,
+                            null, part, "/changed.bin", "keep", true, null);
+                    fail("Published a resumable upload after planning an empty source");
+                } catch (IOException expected) {
+                    assertEquals(0, Files.size(root.resolve(part)));
+                    assertFalse(Files.exists(root.resolve("changed.bin")));
+                }
+                assertEquals("/empty.bin", session.writeResumable("/", "empty.bin", new ByteArrayInputStream(new byte[0]), 0,
+                        null, part, "/empty.bin", "keep", true, null));
+                assertEquals(0, Files.size(root.resolve("empty.bin")));
+                assertEquals("/unknown.bin", session.write("/", "unknown.bin", new ByteArrayInputStream(bytes), -1, null));
+                assertArrayEquals(bytes, Files.readAllBytes(root.resolve("unknown.bin")));
             }
         }
     }

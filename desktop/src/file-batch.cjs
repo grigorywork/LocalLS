@@ -14,6 +14,9 @@ const path = require('node:path');
 const os = require('node:os');
 const crypto = require('node:crypto');
 const zlib = require('node:zlib');
+const {promisify} = require('node:util');
+const {openSource, verifySourceStat} = require('./local-source.cjs');
+const deflateRaw = promisify(zlib.deflateRaw);
 
 const MARKER = '.localls.zip';
 const NAME = /^LocalLS-\d{8}-\d{6}-[a-f0-9]{8}\.localls\.zip$/i;
@@ -128,16 +131,16 @@ async function writeAt(handle, buffer, position) {
   }
 }
 
-async function readAt(handle, buffer, position) {
+async function readAt(handle, buffer, position, error = 'BATCH_FORMAT') {
   let offset = 0;
   while (offset < buffer.length) {
     const {bytesRead} = await handle.read(buffer, offset, buffer.length - offset, position + offset);
-    if (!bytesRead) throw new Error('BATCH_FORMAT');
+    if (!bytesRead) throw new Error(error);
     offset += bytesRead;
   }
 }
 
-// entries: [{path, name}] already sanitised and unique. Returns the temp file.
+// Entries have sanitised, unique names and an optional planned source snapshot.
 async function createArchive(entries, {directory = os.tmpdir()} = {}) {
   if (!Array.isArray(entries) || entries.length < 1 || entries.length > LIMITS.files) throw new Error('BATCH_FILES');
   await fs.promises.mkdir(directory, {recursive: true, mode: 0o700});
@@ -148,16 +151,19 @@ async function createArchive(entries, {directory = os.tmpdir()} = {}) {
   try {
     for (const entry of entries) {
       if (typeof entry.name !== 'string' || !entry.name || Buffer.byteLength(entry.name) > LIMITS.name || /[\\/\x00-\x1f]/.test(entry.name) || entry.name === '.' || entry.name === '..') throw new Error('BATCH_NAME');
-      const info = await fs.promises.lstat(entry.path);
-      if (info.isSymbolicLink() || !info.isFile()) throw new Error('BATCH_LINK');
-      if (info.size > LIMITS.fileSize || !Number.isSafeInteger(info.size)) throw new Error('BATCH_LIMIT');
-      total += info.size;
-      if (total > LIMITS.total) throw new Error('BATCH_LIMIT');
-      const data = await fs.promises.readFile(entry.path);
-      if (data.length !== info.size) throw new Error('BATCH_CHANGED');
+      const source = await openSource(entry.path, entry.snapshot);
+      let data;
+      try {
+        const {size} = source.snapshot;
+        total += size;
+        if (size > LIMITS.fileSize || total > LIMITS.total) throw new Error('BATCH_LIMIT');
+        data = Buffer.allocUnsafe(size);
+        await readAt(source.handle, data, 0, 'SOURCE_CHANGED');
+        verifySourceStat(await source.handle.stat({bigint: true}), source.snapshot);
+      } finally { await source.handle.close(); }
       const method = stored(entry.name) ? 0 : 8;
-      const packed = method ? zlib.deflateRawSync(data, {level: 6}) : data;
-      const stamp = dosTime(info.mtime);
+      const packed = method ? await deflateRaw(data, {level: 6}) : data;
+      const stamp = dosTime(source.stat.mtime);
       const crc = crc32(data);
       const header = localHeader(entry.name, crc, data.length, packed.length, method, stamp);
       await writeAt(handle, header, offset);

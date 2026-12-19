@@ -327,6 +327,7 @@ final class SftpClient {
         interface BeforePublish{void ready(String target,String sha256)throws Exception;}
         String writeResumable(String parent,String name,InputStream source,long size,ProgressCallback progress,
                 String tempName,String target,String policy,boolean verify,BeforePublish checkpoint)throws Exception{
+            VerifiedCopy.check();
             TransferPaths.name(name);TransferPaths.name(tempName);
             if(!tempName.startsWith(".localls-upload-")||!tempName.endsWith(".part"))throw new java.io.IOException(AppText.tr("Неверное имя дозагрузки"));
             String temp=join(parent,tempName);RemoteEntry old=entry(temp);if(old!=null&&old.directory)throw new java.io.IOException(AppText.tr("Недопустимый временный файл"));
@@ -335,22 +336,28 @@ final class SftpClient {
             InputStream input=new java.security.DigestInputStream(source,digest);
             if(offset>0)try(InputStream saved=metered(c.sftp.get(literal(temp)))){VerifiedCopy.prefix(input,saved,offset,(n,total)->{if(progress!=null&&!progress.onProgress(0,size))throw new ResumeCancelled();});}
                 catch(ResumeCancelled cancelled){throw new java.io.InterruptedIOException(AppText.tr("Передача отменена"));}
-            final long base=offset;final boolean[] keep={true};final long[] count={offset};
-            try(OutputStream out=metered(c.sftp.put(literal(temp),monitor((n,total)->{
-                count[0]=base+n;keep[0]=keep[0]&&(progress==null||progress.onProgress(base+n,size));return keep[0];
-            },size<0?0:Math.max(0,size-offset)),offset>0?ChannelSftp.RESUME:ChannelSftp.OVERWRITE))){
-                byte[] block=new byte[32768];int n;while((n=input.read(block))!=-1){VerifiedCopy.check();if(!keep[0])throw transferCancelled(null);out.write(block,0,n);}
-            } catch (java.io.IOException error) {
-                if (!keep[0] || Thread.currentThread().isInterrupted()) throw transferCancelled(error);
-                throw error;
-            }
-            VerifiedCopy.check();if(!keep[0])throw transferCancelled(null);
-            RemoteEntry finished=entry(temp);if(finished==null||(size>=0&&finished.size!=size)||finished.size!=count[0])throw new java.io.IOException(AppText.tr("Исходный файл изменился"));
+            long count = writeTemporary(temp, input, offset, size, progress);
+            RemoteEntry finished=entry(temp);if(finished==null||finished.directory||finished.size!=count)throw new java.io.IOException(AppText.tr("Исходный файл изменился"));
             String hash=VerifiedCopy.hex(digest.digest());
             if(verify&&!hash.equals(checksum(temp)))throw new java.io.IOException(AppText.tr("SHA-256 копии не совпадает"));
             if(target==null||target.isEmpty())target="keep".equals(policy)?unique(parent,name):join(parent,name);
+            VerifiedCopy.check();
             if(checkpoint!=null)checkpoint.ready(target,hash);
+            VerifiedCopy.check();
             publish(temp,target,policy);return target;
+        }
+        private long writeTemporary(String temp, InputStream input, long offset, long size, ProgressCallback progress)
+                throws java.io.IOException, com.jcraft.jsch.SftpException {
+            VerifiedCopy.check();
+            int mode = offset > 0 ? ChannelSftp.RESUME : ChannelSftp.OVERWRITE;
+            // Close drains outstanding writes before the caller can clean up or publish.
+            try (OutputStream output = metered(c.sftp.put(literal(temp), mode))) {
+                long count = VerifiedCopy.copy(input, output, offset, size, (n, total) -> {
+                    if (progress != null && !progress.onProgress(n, total)) throw new ResumeCancelled();
+                });
+                if (count == offset && progress != null && !progress.onProgress(count, size)) throw transferCancelled(null);
+                return count;
+            } catch (ResumeCancelled cancelled) { throw transferCancelled(cancelled); }
         }
         /** Stash the old file until the new complete copy is published. Never truncate it. */
         private void publish(String temp,String target,String policy)throws Exception{
@@ -389,24 +396,19 @@ final class SftpClient {
         }
         String write(String parent,String name,InputStream input,long size,ProgressCallback progress)throws Exception{
             TransferPaths.name(name);String temp=join(parent,".localls-upload-"+java.util.UUID.randomUUID()+".part");
-            boolean moved=false;final long[] copied={0};final boolean[] keepGoing={true};
+            boolean moved=false;
             try{
-                // Closing the remote stream drains WRITE replies and closes the handle even
-                // when reading the local source fails. Cleanup must use an aligned channel.
-                try(OutputStream output=metered(c.sftp.put(literal(temp),monitor((n,total)->{copied[0]=n;keepGoing[0]=keepGoing[0] && (progress==null || progress.onProgress(n,total));return keepGoing[0];},size),ChannelSftp.OVERWRITE))){
-                    byte[] buffer=new byte[32768];int count;
-                    while((count=input.read(buffer))!=-1){
-                        if(Thread.currentThread().isInterrupted())throw new java.io.InterruptedIOException();
-                        output.write(buffer,0,count);
-                    }
-                }catch(java.io.IOException error){
-                    if(!keepGoing[0] || Thread.currentThread().isInterrupted()){
-                        throw transferCancelled(error);
-                    }
+                long count;
+                try { count = writeTemporary(temp, input, 0, size, progress); }
+                catch (java.io.InterruptedIOException cancelled) { throw cancelled; }
+                catch(java.io.IOException error){
+                    if(Thread.currentThread().isInterrupted())throw transferCancelled(error);
                     if(error.getCause() instanceof com.jcraft.jsch.SftpException)throw (com.jcraft.jsch.SftpException)error.getCause();
                     throw new com.jcraft.jsch.SftpException(ChannelSftp.SSH_FX_FAILURE,AppText.tr("Передача не завершена"),error);
                 }
-                if(!keepGoing[0] || Thread.currentThread().isInterrupted() || (size>0 && copied[0]!=size))throw new java.io.InterruptedIOException();
+                VerifiedCopy.check();
+                RemoteEntry finished = entry(temp);
+                if (finished == null || finished.directory || finished.size != count) throw new java.io.IOException(AppText.tr("Исходный файл изменился"));
                 // Resolve the name after streaming; another upload may have finished meanwhile.
                 for(int attempt=0;attempt<16;attempt++){
                     if(Thread.currentThread().isInterrupted())throw new java.io.InterruptedIOException();

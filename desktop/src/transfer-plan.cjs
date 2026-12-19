@@ -2,6 +2,7 @@
 const fs = require('node:fs'), path = require('node:path');
 const {call, name, safeDownloadName, remotePath} = require('./core.cjs');
 const batch = require('./file-batch.cjs');
+const {describeSource, verifySourceStat} = require('./local-source.cjs');
 const LIMIT = 1000;
 function identity(file) {
   const st = fs.lstatSync(file, {bigint: true}); if (st.isSymbolicLink()) throw new Error('COPY_LINK');
@@ -12,15 +13,13 @@ function checkIdentity(record, directory = false) {
   if (st.isSymbolicLink() || directory && !st.isDirectory() || String(st.dev) !== record.dev || String(st.ino) !== record.ino) throw new Error('COPY_FOLDER_CHANGED');
   return st;
 }
-function sourceSnapshot(file) {
-  const st = fs.lstatSync(file, {bigint: true}); if (st.isSymbolicLink() || !st.isFile()) throw new Error('COPY_LINK');
-  if (st.size > BigInt(Number.MAX_SAFE_INTEGER)) throw new Error('COPY_LIMIT');
-  return {...identity(file), size: Number(st.size), mtime: String(st.mtimeNs)};
+function sourceSnapshot(file, st = fs.lstatSync(file, {bigint: true})) {
+  return {...describeSource(st), path: fs.realpathSync(file)};
 }
 function verifySource(job) {
   if (!job.sourceSnapshot) return;
   const st = checkIdentity(job.sourceSnapshot);
-  if (!st.isFile() || Number(st.size) !== job.sourceSnapshot.size || String(st.mtimeNs) !== job.sourceSnapshot.mtime) throw new Error('SOURCE_CHANGED');
+  verifySourceStat(st, job.sourceSnapshot);
   if (job.sourceRoot) {
     checkIdentity(job.sourceRoot, true);
     const relative = path.relative(job.sourceRoot.path, fs.realpathSync(job.local));
@@ -69,13 +68,12 @@ async function planBatch({trees, sftp, canonical, binding, archiveDirectory}) {
     let entry = item.base;
     for (let n = 1; taken.has(entry) && n < 10000; n++) entry = duplicate(item.base, n);
     if (taken.has(entry)) return null;
-    taken.add(entry); entries.push({path: item.path, name: entry});
+    taken.add(entry); entries.push({path: item.path, name: entry, snapshot: item.snapshot});
   }
   let archive;
   try {
     // Freeze the same inputs the per-file plan would have uploaded: a source
     // that moved between scan and packing falls back to the normal path.
-    for (const item of candidates) verifySource({sourceSnapshot: item.snapshot});
     archive = await batch.createArchive(entries, {directory: archiveDirectory});
     for (const item of candidates) verifySource({sourceSnapshot: item.snapshot});
     const remote = path.posix.join(canonical, batch.archiveName());
@@ -89,11 +87,11 @@ async function planUpload({files, folder, sftp, binding, allowed, confirmOverwri
   const step = budget(), trees = [], selected = [...new Map([...new Set(files)].map(p => { if (typeof p !== 'string' || p.length > 4096 || p.includes('\0')) throw new Error('BAD_FILES'); const st = fs.lstatSync(p); if (st.isSymbolicLink()) throw new Error('COPY_LINK'); const item = {path: allowed(p), directory: st.isDirectory()}; return [item.path, item]; })).values()];
   const roots = selected.filter(a => !selected.some(b => b !== a && b.directory && path.relative(b.path, a.path) !== '..' && !path.relative(b.path, a.path).startsWith('..' + path.sep) && !path.isAbsolute(path.relative(b.path, a.path))));
   async function scan(file, relative, depth, tree) {
-    step(depth); const st = await fs.promises.lstat(file); if (st.isSymbolicLink()) throw new Error('COPY_LINK');
+    step(depth); const st = await fs.promises.lstat(file, {bigint: true}); if (st.isSymbolicLink()) throw new Error('COPY_LINK');
     if (st.isDirectory()) {
       tree.dirs.push({file, relative}); const children = await fs.promises.readdir(file, {withFileTypes: true});
       for (const child of children) { name(child.name); await scan(path.join(file, child.name), path.posix.join(relative, child.name), depth + 1, tree); }
-    } else if (st.isFile()) tree.files.push({file, relative, snapshot: sourceSnapshot(file)});
+    } else if (st.isFile()) tree.files.push({file, relative, snapshot: sourceSnapshot(file, st)});
     else throw new Error('COPY_LINK');
   }
   for (const source of roots) { const tree = {source, dirs: [], files: []}; await scan(source.path, '', 0, tree); trees.push(tree); }

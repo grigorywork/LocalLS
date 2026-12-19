@@ -4,19 +4,26 @@ const path = require('node:path');
 const crypto = require('node:crypto');
 const {utils} = require('ssh2');
 const {safeDownloadName} = require('./core.cjs');
+const {OPEN_MODE} = utils.sftp;
+const {O_RDONLY, O_RDWR, O_WRONLY, O_CREAT, O_EXCL, O_APPEND} = fs.constants;
+const openSafety = (fs.constants.O_NOFOLLOW || 0) | (fs.constants.O_NONBLOCK || 0);
+
+function sameFile(current, opened) {
+  return current?.isFile() && current.nlink === 1n && current.dev === opened.dev && current.ino === opened.ino;
+}
 
 // SFTP exposes only the explicitly chosen directory, never Windows drive paths,
 // junctions, symbolic links, alternate data streams or hard-linked outside files.
 class SharedFiles {
   constructor(root) {
-    const original = fs.lstatSync(root);
+    const original = fs.lstatSync(root, {bigint: true});
     if (!original.isDirectory() || original.isSymbolicLink()) throw new Error('SHARE_UNSAFE');
     this.root = fs.realpathSync(root);
-    this.identity = fs.statSync(this.root);
+    this.identity = original;
   }
-  resolve(remote, missing = false) {
+  lookup(remote, missing = false) {
     if (typeof remote !== 'string' || remote.length > 4096 || /[\\\x00-\x1f]/.test(remote)) throw new Error('SHARE_DENIED');
-    const current = fs.lstatSync(this.root);
+    const current = fs.lstatSync(this.root, {bigint: true});
     if (current.isSymbolicLink() || !current.isDirectory() || current.dev !== this.identity.dev || current.ino !== this.identity.ino) throw new Error('SHARE_UNSAFE');
     let depth = 0;
     for (const part of remote.split('/')) {
@@ -27,17 +34,20 @@ class SharedFiles {
     const canonical = path.posix.resolve('/', remote || '.');
     const parts = canonical.split('/').filter(Boolean);
     let full = this.root;
+    let st = current;
     for (let i = 0; i < parts.length; i++) {
       full = path.join(full, parts[i]);
-      let st;
-      try { st = fs.lstatSync(full); }
-      catch (error) { if (error.code === 'ENOENT' && missing && i === parts.length - 1) return full; throw error; }
-      if (st.isSymbolicLink() || (st.isFile() && st.nlink > 1)) throw new Error('SHARE_DENIED');
+      try { st = fs.lstatSync(full, {bigint: true}); }
+      catch (error) { if (error.code === 'ENOENT' && missing && i === parts.length - 1) return {full}; throw error; }
+      if (st.isSymbolicLink() || (st.isFile() && st.nlink > 1n)) throw new Error('SHARE_DENIED');
       if (i < parts.length - 1 && !st.isDirectory()) throw new Error('SHARE_DENIED');
       const relative = path.relative(this.root, fs.realpathSync(full));
       if (relative === '..' || relative.startsWith('..' + path.sep) || path.isAbsolute(relative)) throw new Error('SHARE_DENIED');
     }
-    return full;
+    return {full, stat: st};
+  }
+  resolve(remote, missing = false) {
+    return this.lookup(remote, missing).full;
   }
   mutable(remote, missing = false) {
     const full = this.resolve(remote, missing);
@@ -47,9 +57,10 @@ class SharedFiles {
 }
 
 function attributes(st) {
-  if (!Number.isSafeInteger(st.size) || st.size < 0) throw new Error('BAD_SIZE');
-  const seconds = value => Math.max(0, Math.min(0xffffffff, Math.floor(value / 1000)));
-  return {mode: st.mode, uid: st.uid || 0, gid: st.gid || 0, size: st.size, atime: seconds(st.atimeMs), mtime: seconds(st.mtimeMs)};
+  const size = Number(st.size);
+  if (!Number.isSafeInteger(size) || size < 0) throw new Error('BAD_SIZE');
+  const seconds = value => Math.max(0, Math.min(0xffffffff, Math.floor(Number(value) / 1000)));
+  return {mode: Number(st.mode), uid: Number(st.uid), gid: Number(st.gid), size, atime: seconds(st.atimeMs), mtime: seconds(st.mtimeMs)};
 }
 function position(n) { if (!Number.isSafeInteger(n) || n < 0) throw new Error('BAD_OFFSET'); return n; }
 
@@ -73,18 +84,22 @@ function serveFiles(s, share, traffic = () => {}, completed = () => {}, publishe
     const h = handles.get(token.toString('hex')); if (!h || h.closing) throw new Error('BAD_HANDLE'); return h;
   };
   const serial = (h, operation) => {
-    const next = h.queue.then(() => { if (closed) throw new Error('CLOSED'); if (h.path) share.resolve(h.remote); return operation(); });
+    const next = h.queue.then(() => {
+      if (closed) throw new Error('CLOSED');
+      if (h.identity && !sameFile(share.lookup(h.remote).stat, h.identity)) throw new Error('SHARE_DENIED');
+      return operation();
+    });
     h.queue = next.catch(() => {}); return next;
   };
-  const stat = (id, remote) => { const attrs = attributes(fs.statSync(share.resolve(remote))); send(() => s.attrs(id, attrs)); };
+  const stat = (id, remote) => { const attrs = attributes(share.lookup(remote).stat); send(() => s.attrs(id, attrs)); };
   bind('STAT', stat); bind('LSTAT', stat);
-  bind('REALPATH', (id, remote) => { const full = share.resolve(remote); const value = '/' + path.relative(share.root, full).split(path.sep).join('/'); const attrs = attributes(fs.statSync(full)); send(() => s.name(id, [{filename: value, longname: value, attrs}])); });
+  bind('REALPATH', (id, remote) => { const {full, stat} = share.lookup(remote); const value = '/' + path.relative(share.root, full).split(path.sep).join('/'); const attrs = attributes(stat); send(() => s.name(id, [{filename: value, longname: value, attrs}])); });
   bind('OPENDIR', (id, remote) => {
     const folder = share.resolve(remote);
     const items = fs.readdirSync(folder, {withFileTypes: true}); if (items.length > 10000) throw new Error('DIRECTORY_LIMIT');
     const entries = [];
     for (const entry of items) {
-      try { const item = share.resolve(path.posix.join(remote, entry.name)); entries.push({filename: entry.name, longname: entry.name, attrs: attributes(fs.statSync(item))}); }
+      try { const {stat} = share.lookup(path.posix.join(remote, entry.name)); entries.push({filename: entry.name, longname: entry.name, attrs: attributes(stat)}); }
       catch (error) { if (error.code !== 'ENOENT' && !/^SHARE_/.test(error.message)) throw error; }
     }
     const token = create({entries, index: 0}); send(() => s.handle(id, token));
@@ -95,14 +110,27 @@ function serveFiles(s, share, traffic = () => {}, completed = () => {}, publishe
     const batch = h.entries.slice(h.index, h.index + 100); h.index += batch.length; send(() => s.name(id, batch));
   });
   bind('OPEN', (id, remote, flags, attrs) => {
-    const mode = utils.sftp.flagsToString(flags); if (!mode) throw new Error('BAD_FLAGS');
-    const full = share.mutable(remote, /[wax]/.test(mode));
+    if (!utils.sftp.flagsToString(flags)) throw new Error('BAD_FLAGS');
+    const {full, stat} = share.lookup(remote, Boolean(flags & OPEN_MODE.CREAT));
+    if (full === share.root || (stat && !stat.isFile())) throw new Error('SHARE_DENIED');
+    if (stat && (flags & OPEN_MODE.EXCL)) throw new Error('DEST_EXISTS');
     if (handles.size >= 128) throw new Error('HANDLE_LIMIT');
-    const fd = fs.openSync(full, mode, (attrs.mode === undefined ? 0o600 : attrs.mode) & 0o777);
-    try { const token = create({fd, path: full, remote, read: 0, written: 0}); send(() => s.handle(id, token)); }
+    const access = flags & OPEN_MODE.WRITE ? (flags & OPEN_MODE.READ ? O_RDWR : O_WRONLY) : O_RDONLY;
+    const createFlags = stat ? 0 : O_CREAT | O_EXCL;
+    const append = flags & OPEN_MODE.APPEND ? O_APPEND : 0;
+    // Validate the opened object before truncating a pre-existing file.
+    const fd = fs.openSync(full, access | createFlags | append | openSafety, (attrs.mode === undefined ? 0o600 : attrs.mode) & 0o777);
+    try {
+      const identity = fs.fstatSync(fd, {bigint: true});
+      if (!identity.isFile() || identity.nlink !== 1n || (stat && !sameFile(stat, identity)) ||
+          !sameFile(share.lookup(remote).stat, identity)) throw new Error('SHARE_DENIED');
+      if (stat && (flags & OPEN_MODE.TRUNC)) fs.ftruncateSync(fd, 0);
+      const token = create({fd, path: full, identity, remote, read: 0, written: 0});
+      send(() => s.handle(id, token));
+    }
     catch (error) { fs.closeSync(fd); throw error; }
   });
-  bind('FSTAT', (id, token) => { const h = get(token); return serial(h, () => { const attrs = attributes(fs.fstatSync(h.fd)); send(() => s.attrs(id, attrs)); }); });
+  bind('FSTAT', (id, token) => { const h = get(token); return serial(h, () => { const attrs = attributes(fs.fstatSync(h.fd, {bigint: true})); send(() => s.attrs(id, attrs)); }); });
   bind('READ', (id, token, offset, length) => {
     const h = get(token); position(offset); if (!Number.isInteger(length) || length < 1 || length > 262144) throw new Error('BAD_LENGTH');
     return serial(h, () => new Promise((resolve, reject) => {

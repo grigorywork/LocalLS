@@ -6,6 +6,7 @@ const fs = require('node:fs');
 const path = require('node:path');
 const { EventEmitter } = require('node:events');
 const {downloadData,uploadData}=require('./data-transfer.cjs');
+const {describeSource} = require('./local-source.cjs');
 const {TrafficHistory} = require('./traffic-history.cjs');
 const {QueueRate,queueEstimate}=require('./queue-estimate.cjs');
 const {call,protect:protectSftp}=require('./sftp-channel.cjs');
@@ -283,7 +284,7 @@ async function matchesPublishedUpload(channel, remote, target, expected, signal)
       return {bytesWritten: length};
     }
   };
-  await downloadData(channel, remote, output, expected.size, signal, () => {});
+  await downloadData(channel, remote, output, expected.size, signal, () => {}, target);
   if (hash.digest('hex') !== expected.sha256) return false;
   const after = await remoteFileStat(channel, remote);
   return after?.size === target.size && after.mtime === target.mtime;
@@ -469,15 +470,16 @@ class Transfers extends EventEmitter {
       };
       if (j.direction === 'download') {
         safeDownloadName(path.posix.basename(j.remote));
-        const type = await call(s,'lstat',j.remote); if (!type.isFile() || type.isSymbolicLink()) throw new Error('COPY_LINK');
-        const stat = await call(s, 'stat', remotePath(j.remote)); if (!stat.isFile()) throw new Error('FILES_ONLY'); j.total = stat.size;
+        const stat = await call(s,'lstat',remotePath(j.remote)); if (!stat.isFile()) throw new Error('COPY_LINK');
+        if (!Number.isSafeInteger(stat.size) || stat.size < 0) throw new Error('COPY_LIMIT');
+        j.total = stat.size;
         if (j.remoteSnapshot && (stat.size !== j.remoteSnapshot.size || stat.mtime !== j.remoteSnapshot.mtime)) throw new Error('SOURCE_CHANGED');
         const staged = stagingPath(j);
         await discardInterruptedPart(s, j, staged);
         signal.throwIfAborted();
         localHandle = await fs.promises.open(staged, 'wx', 0o600);
         temp = staged;
-        await downloadData(s,j.remote,localHandle,j.total,signal,progress);
+        await downloadData(s,j.remote,localHandle,j.total,signal,progress,stat);
         await localHandle.close();localHandle = null;
         if (j.bytes !== j.total) throw new Error('SOURCE_CHANGED');
         const current=await call(s,'lstat',j.remote);if(!current.isFile()||current.isSymbolicLink()||current.size!==stat.size||current.mtime!==stat.mtime)throw new Error('SOURCE_CHANGED');
@@ -494,11 +496,12 @@ class Transfers extends EventEmitter {
         // Publication succeeded. Keep any staging cleanup in the finally block if it needs retrying.
         try { await fs.promises.unlink(temp); temp = null; } catch {}
       } else if (j.direction === 'upload') {
-        const stat = await fs.promises.stat(j.local); if (!stat.isFile()) throw new Error('FILES_ONLY'); j.total = stat.size;
+        const source = j.sourceSnapshot ?? describeSource(await fs.promises.lstat(j.local, {bigint: true}));
+        j.total = source.size;
         const staged = stagingPath(j);
         const contentHash = j.overwrite ? crypto.createHash('sha256') : null;
         await discardInterruptedPart(s, j, staged);
-        await uploadData(s,j.local,staged,j.total,signal,progress,()=>{temp=staged;},contentHash);
+        await uploadData(s,j.local,staged,j.total,signal,progress,()=>{temp=staged;},contentHash,source);
         if (j.controller.signal.aborted) throw Object.assign(new Error('CANCELLED'),{name:'AbortError'});
         if (j.bytes !== j.total) throw new Error('SOURCE_CHANGED');
         guards.verifySource(j);

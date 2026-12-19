@@ -29,3 +29,12 @@ test('a peer returning more bytes than requested cannot publish downloaded data'
  const h=await files(),s=channel(h.bytes),output=await fs.promises.open(h.target,'wx');s.read=(_h,_buf,_off,len,_pos,cb)=>cb(null,len+1);
  try{await assert.rejects(downloadData(s,'/source',output,h.bytes.length,new AbortController().signal,()=>{}),/SOURCE_CHANGED/);assert.equal(fs.statSync(h.target).size,0);assert.equal(s.closed,1);}finally{await output.close();h.close();}
 });
+
+test('download uses path checks when a legacy server explicitly declines FSTAT',async()=>{
+ const h=await files(),s=channel(h.bytes),output=await fs.promises.open(h.target,'wx');
+ s.fstat=(_h,cb)=>cb(Object.assign(new Error('Unsupported'),{code:8}));
+ try{
+  await downloadData(s,'/source',output,h.bytes.length,new AbortController().signal,()=>{},{size:h.bytes.length,mtime:100});
+  assert.deepEqual(fs.readFileSync(h.target),h.bytes);
+ }finally{await output.close();h.close();}
+});

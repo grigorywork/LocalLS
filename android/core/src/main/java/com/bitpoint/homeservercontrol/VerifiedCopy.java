@@ -26,10 +26,32 @@ final class VerifiedCopy {
     private static void fully(InputStream in,byte[] b,int count)throws IOException{
         int at=0;while(at<count){check();int n=in.read(b,at,count-at);if(n<0)throw new EOFException(AppText.tr("Исходник или частичный файл изменился"));if(n==0){int one=in.read();if(one<0)throw new EOFException();b[at++]=(byte)one;}else at+=n;}
     }
-    static long copy(InputStream in,OutputStream out,long offset,long expected,LocalFileExporter.Progress progress)throws IOException{
-        long count=offset;byte[] buffer=new byte[65536];int n;
-        while((n=in.read(buffer))!=-1){check();if(n==0)continue;if(expected>=0&&count+n>expected)throw new IOException(AppText.tr("Исходный файл изменился"));
-            out.write(buffer,0,n);count+=n;if(progress!=null)progress.update(count,expected);}
-        check();if(expected>=0&&count!=expected)throw new IOException(AppText.tr("Исходный файл изменился"));out.flush();return count;
+    static long copy(InputStream in, OutputStream out, long offset, long expected, LocalFileExporter.Progress progress) throws IOException {
+        long limit = expected < 0 ? Long.MAX_VALUE : expected;
+        if (offset < 0 || offset > limit) throw new IOException(AppText.tr("Исходный файл изменился"));
+        long count = offset;
+        byte[] buffer = new byte[65536];
+        for (;;) {
+            check();
+            long remaining = limit - count;
+            int length = remaining < buffer.length ? (int) remaining + 1 : buffer.length;
+            int n = in.read(buffer, 0, length);
+            if (n == 0) {
+                int next = in.read();
+                if (next < 0) break;
+                buffer[0] = (byte) next;
+                n = 1;
+            }
+            if (n < 0) break;
+            check();
+            if (n > remaining) throw new IOException(AppText.tr("Исходный файл изменился"));
+            out.write(buffer, 0, n);
+            count += n;
+            if (progress != null) progress.update(count, expected);
+        }
+        check();
+        if (expected >= 0 && count != expected) throw new IOException(AppText.tr("Исходный файл изменился"));
+        out.flush();
+        return count;
     }
 }

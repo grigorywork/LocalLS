@@ -71,6 +71,23 @@ test('Windows SFTP rejects traversal, drive paths, ADS, symlinks, hard links and
     assert.equal(fs.readFileSync(outside, 'utf8'), 'unchanged'); assert.equal(fs.existsSync(path.join(f.folder, 'escape.bin')), false);
   } finally { client.disconnect(); await f.close(); }
 });
+test('the built-in SFTP server only opens regular files and invalidates a handle after the path is replaced', async () => {
+  const key = identity(), f = await setup([{...publicIdentity(key.publicKey), key: undefined}]), client = new Server();
+  try {
+    const code = f.offer(), file = path.join(f.root, 'active.txt');
+    await client.connect({...code, folder: '/'}, {method: 'key', privateKey: key.privateKey}, code.pin);
+    await call(client.sftp, 'mkdir', '/folder');
+    await assert.rejects(call(client.sftp, 'open', '/folder', 'r'), {code: 3});
+    fs.writeFileSync(file, 'original');
+    const handle = await call(client.sftp, 'open', '/active.txt', 'r');
+    try {
+      fs.renameSync(file, path.join(f.root, 'saved.txt'));
+      fs.writeFileSync(file, 'replacement');
+      await assert.rejects(call(client.sftp, 'fstat', handle), {code: 3});
+    } finally { await call(client.sftp, 'close', handle); }
+    assert.equal((await call(client.sftp, 'readFile', '/active.txt')).toString(), 'replacement');
+  } finally { client.disconnect(); await f.close(); }
+});
 test('Revoking a Windows server device closes its sessions and old QR cannot restore access', async () => {
   const key = identity(), f = await setup(), client = new Server();
   try {

@@ -142,19 +142,24 @@ test('the planner falls back to separate files when a destination already exists
 });
 
 test('the planner discards a batch when an input changes while being packed', async () => {
-  const box = workspace(), readFile = fs.promises.readFile;
+  const box = workspace(), open = fs.promises.open;
   const one = path.join(box.source, 'one.txt'), two = path.join(box.source, 'two.txt');
   const archiveDirectory = path.join(box.base, 'transfer-cache');
   try {
     fs.writeFileSync(one, 'one');
     fs.writeFileSync(two, 'two');
-    fs.promises.readFile = async (file, ...args) => {
+    fs.promises.open = async (file, ...args) => {
+      const handle = await open(file, ...args);
       if (file === one) {
-        fs.writeFileSync(one, 'new');
-        const modified = new Date(Date.now() + 60000);
-        fs.utimesSync(one, modified, modified);
+        const read = handle.read.bind(handle);
+        handle.read = (...readArgs) => {
+          fs.writeFileSync(one, 'new');
+          const modified = new Date(Date.now() + 60000);
+          fs.utimesSync(one, modified, modified);
+          return read(...readArgs);
+        };
       }
-      return readFile(file, ...args);
+      return handle;
     };
     const {planUpload, verifySource} = require('../src/transfer-plan.cjs');
     const jobs = await planUpload({files: [one, two], folder: '/dest', batchSmall: true, archiveDirectory,
@@ -164,7 +169,7 @@ test('the planner discards a batch when an input changes while being packed', as
     assert.throws(() => verifySource(jobs.find(job => job.local === one)), /SOURCE_CHANGED/);
     assert.deepEqual(fs.readdirSync(archiveDirectory), []);
   } finally {
-    fs.promises.readFile = readFile;
+    fs.promises.open = open;
     box.close();
   }
 });
