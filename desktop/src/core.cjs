@@ -289,6 +289,14 @@ async function matchesPublishedUpload(channel, remote, target, expected, signal)
   const after = await remoteFileStat(channel, remote);
   return after?.size === target.size && after.mtime === target.mtime;
 }
+async function reconcileUploadPublication(channel, job, signal) {
+  if (await remoteFileStat(channel, stagingPath(job))) return false;
+  const target = await remoteFileStat(channel, job.remote);
+  if (!target) return false;
+  if (!await matchesPublishedUpload(channel, job.remote, target, job.uploadPublication, signal)) throw new Error('DEST_CHANGED');
+  signal.throwIfAborted();
+  return true;
+}
 function clearLegacyReplacement(job) {
   delete job.backupRemote;
   delete job.legacyReplacement;
@@ -430,6 +438,19 @@ class Transfers extends EventEmitter {
     try { for (;;) { const job = this.items.find(j => j.state === 'queued'); if (!job) break; await this.run(job); } }
     finally { this.running = false; this.current = null; this.emit('active', false); this.publish(); }
   }
+  async publishUpload(channel, job, temporary, method, expected, signal) {
+    signal.throwIfAborted();
+    // Keep evidence across a disconnect or process exit before the rename reply.
+    job.uploadPublication = expected;
+    try { this.beforeEnqueue?.(this.items); }
+    catch (error) { delete job.uploadPublication; throw error; }
+    try { await call(channel, method, temporary, job.remote); }
+    catch (error) {
+      if (Number.isInteger(error.code) || error.message === 'Server does not support this extended request') delete job.uploadPublication;
+      throw error;
+    }
+    delete job.uploadPublication;
+  }
   async run(j) {
     let temp,localHandle,s,clientOwner,cancelTimer;
     const queuedChannel = this.#channels.get(j);
@@ -449,9 +470,13 @@ class Transfers extends EventEmitter {
       s = currentChannel;
       clientOwner=this.server.client;
       const guards = require('./transfer-plan.cjs');
-      if (j.direction === 'upload' && !j.directory && j.backupRemote) {
-        const expected = j.legacyReplacement;
-        if (await reconcilePreviousUpload(s, j, signal, expected)) {
+      if (j.direction === 'upload' && !j.directory && (j.backupRemote || j.uploadPublication)) {
+        const expected = j.backupRemote ? j.legacyReplacement : j.uploadPublication;
+        const recovered = j.backupRemote
+          ? await reconcilePreviousUpload(s, j, signal, expected)
+          : await reconcileUploadPublication(s, j, signal);
+        delete j.uploadPublication;
+        if (recovered) {
           j.total = j.bytes = expected.size;
           j.state = 'completed';
           j.finished = Date.now();
@@ -499,19 +524,19 @@ class Transfers extends EventEmitter {
         const source = j.sourceSnapshot ?? describeSource(await fs.promises.lstat(j.local, {bigint: true}));
         j.total = source.size;
         const staged = stagingPath(j);
-        const contentHash = j.overwrite ? crypto.createHash('sha256') : null;
+        const contentHash = crypto.createHash('sha256');
         await discardInterruptedPart(s, j, staged);
         await uploadData(s,j.local,staged,j.total,signal,progress,()=>{temp=staged;},contentHash,source);
         if (j.controller.signal.aborted) throw Object.assign(new Error('CANCELLED'),{name:'AbortError'});
         if (j.bytes !== j.total) throw new Error('SOURCE_CHANGED');
         guards.verifySource(j);
+        const expected = {size: j.total, sha256: contentHash.digest('hex')};
         // Cancellation can still stop publication before a rename is dispatched.
         // Once the server commits that RPC, a late cancel must not claim rollback.
         // The final path is selected and confirmed in main before enqueueing.
         if (j.overwrite) {
           if (j.overwriteSnapshot) await verifyOverwriteTarget(s, j);
-          signal.throwIfAborted();
-          try { await call(s, 'ext_openssh_rename', temp, j.remote); }
+          try { await this.publishUpload(s, j, temp, 'ext_openssh_rename', expected, signal); }
           catch (error) {
             // Fall back only when the server or ssh2 explicitly rejects the extension.
             if (error.code !== 8 && error.message !== 'Server does not support this extended request') throw error;
@@ -519,7 +544,7 @@ class Transfers extends EventEmitter {
             signal.throwIfAborted();
             const backup = path.posix.join(path.posix.dirname(j.remote), '.localls-' + crypto.randomUUID() + '.previous');
             j.backupRemote = backup;
-            j.legacyReplacement = {size: j.total, sha256: contentHash.digest('hex')};
+            j.legacyReplacement = expected;
             try {
               // Remember the old copy before the first rename can move it.
               this.beforeEnqueue?.(this.items);
@@ -538,7 +563,11 @@ class Transfers extends EventEmitter {
             try { await call(s, 'unlink', backup); clearLegacyReplacement(j); } catch { /* Keep the old copy if cleanup is unavailable. */ }
           }
         }
-        else { try { await call(s,'lstat',j.remote); throw new Error('DEST_EXISTS'); } catch(e) { if(e.code !== 2) throw e; } if (j.controller.signal.aborted) throw Object.assign(new Error('CANCELLED'),{name:'AbortError'}); await call(s,'rename',temp,j.remote); }
+        else {
+          try { await call(s, 'lstat', j.remote); throw new Error('DEST_EXISTS'); }
+          catch (error) { if (error.code !== 2) throw error; }
+          await this.publishUpload(s, j, temp, 'rename', expected, signal);
+        }
         temp=null;
       } else throw new Error('BAD_DIRECTION');
       j.state='completed'; j.finished=Date.now();

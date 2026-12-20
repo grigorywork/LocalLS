@@ -43,6 +43,14 @@ function budget() {
   return depth => { if (depth > 48 || ++count > LIMIT || performance.now() > until) throw new Error('COPY_LIMIT'); };
 }
 function duplicate(base, n) { const ext = path.extname(base); return base.slice(0, base.length - ext.length) + ' (' + n + ')' + ext; }
+function localDuplicate(base, n) {
+  const suffix = ' (' + n + ')', limit = 255 - suffix.length;
+  const extension = path.extname(base);
+  const ext = extension.length < limit ? extension : '';
+  const stem = base.slice(0, base.length - ext.length);
+  const prefix = stem.slice(0, limit - ext.length).replace(/[\uD800-\uDBFF]$/, '');
+  return prefix + suffix + ext;
+}
 async function remoteUnique(sftp, folder, base, reserved) {
   for (let n = 0; n < 10000; n++) {
     const value = path.posix.join(folder, n ? duplicate(base, n) : base); if (reserved.has(value)) continue;
@@ -51,7 +59,11 @@ async function remoteUnique(sftp, folder, base, reserved) {
   throw new Error('COPY_LIMIT');
 }
 function localUnique(folder, base, reserved) {
-  for (let n = 0; n < 10000; n++) { const value = path.join(folder, n ? duplicate(base, n) : base); if (!fs.existsSync(value) && !reserved.has(value)) { reserved.add(value); return value; } }
+  for (let n = 0; n < 10000; n++) {
+    const value = path.join(folder, n ? localDuplicate(base, n) : base);
+    const key = value.toUpperCase();
+    if (!reserved.has(key) && !fs.existsSync(value)) { reserved.add(key); return value; }
+  }
   throw new Error('COPY_LIMIT');
 }
 async function planBatch({trees, sftp, canonical, binding, archiveDirectory}) {
@@ -157,10 +169,18 @@ async function planDownload({files, folder, sftp, binding, submit = jobs => jobs
     for (const tree of trees) {
       const base = safeDownloadName(path.posix.basename(tree.remote)), destination = localUnique(baseRoot.path, base, reserved);
       if (!tree.directory) { jobs.push({direction:'download',remote:tree.remote,local:destination,label:path.basename(destination),binding,remoteSnapshot:tree.files[0].snapshot,destinationRoot:baseRoot,destinationParent:baseRoot}); continue; }
-      for (const relative of tree.dirs) { const target = path.join(destination, ...relative.split('/').filter(Boolean)); await fs.promises.mkdir(target); created.push(target); }
+      const folders = new Map([['.', destination]]);
+      for (const relative of tree.dirs) {
+        const target = relative ? localUnique(folders.get(path.posix.dirname(relative)), path.posix.basename(relative), reserved) : destination;
+        await fs.promises.mkdir(target);
+        created.push(target);
+        if (relative) folders.set(relative, target);
+      }
       const destinationRoot = identity(destination);
       for (const entry of tree.files) {
-        const local = path.join(destination, ...entry.relative.split('/')); jobs.push({direction:'download',remote:entry.remote,local,label:path.join(path.basename(destination),entry.relative),binding,remoteSnapshot:entry.snapshot,destinationRoot,destinationParent:identity(path.dirname(local))});
+        const parent = folders.get(path.posix.dirname(entry.relative));
+        const local = localUnique(parent, path.posix.basename(entry.relative), reserved);
+        jobs.push({direction:'download',remote:entry.remote,local,label:path.relative(baseRoot.path,local),binding,remoteSnapshot:entry.snapshot,destinationRoot,destinationParent:identity(parent)});
       }
       if (!tree.files.length) jobs.push({direction:'download',local:destination,label:path.basename(destination),directory:true,binding,destinationRoot,destinationParent:identity(path.dirname(destination))});
     }

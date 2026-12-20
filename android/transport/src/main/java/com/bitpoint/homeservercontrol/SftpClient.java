@@ -259,6 +259,7 @@ final class SftpClient {
 
     /** One pinned connection per tree, bounded recursion is enforced by the caller. */
     static final class TreeSession implements AutoCloseable {
+        private static final int UPLOAD_ACK_WINDOW = 16;
         private final Connection c;
         private java.util.function.LongConsumer payload;
         TreeSession(String host,int port,String user,SshCredentials key,String pin)throws Exception{c=connect(host,port,user,key,pin);}
@@ -306,9 +307,12 @@ final class SftpClient {
         }
         String ensureFolder(String path)throws Exception{RemoteEntry e=entry(path);if(e==null)c.sftp.mkdir(literal(path));else if(!e.directory)throw new java.io.IOException(AppText.tr("На месте папки уже есть файл"));return path;}
         String checksum(String path)throws Exception{try(InputStream in=metered(c.sftp.get(literal(path)))){return VerifiedCopy.sha256(in);}}
-        void recoverPublished(String target,String temporaryName,String expectedHash)throws Exception{
-            TransferPaths.name(temporaryName);if(!temporaryName.startsWith(".localls-upload-")||!temporaryName.endsWith(".part")||!expectedHash.equals(checksum(target)))throw new java.io.IOException(AppText.tr("Публикация не подтверждена"));
+        boolean recoverPublished(String target,String temporaryName,String expectedHash)throws Exception{
+            TransferPaths.name(temporaryName);if(!temporaryName.startsWith(".localls-upload-")||!temporaryName.endsWith(".part"))throw new java.io.IOException(AppText.tr("Неверное имя дозагрузки"));
+            RemoteEntry ready=entry(target);
+            if(ready==null||ready.directory||!expectedHash.equals(checksum(target)))return false;
             String temporary=join(parent(target),temporaryName);for(String path:new String[]{temporary,temporary+".previous"}){RemoteEntry e=entry(path);if(e!=null){if(e.directory)throw new java.io.IOException(AppText.tr("Временное имя занято папкой"));c.sftp.rm(literal(path));}}
+            return true;
         }
         String identity(String path)throws Exception{RemoteEntry e=entry(path);if(e==null||e.directory)throw new java.io.IOException(AppText.tr("Файл недоступен"));return e.size+":"+e.mtime;}
         /** Verify every retained byte before appending; keep private staging on a network failure. */
@@ -352,7 +356,20 @@ final class SftpClient {
             int mode = offset > 0 ? ChannelSftp.RESUME : ChannelSftp.OVERWRITE;
             // Close drains outstanding writes before the caller can clean up or publish.
             try (OutputStream output = metered(c.sftp.put(literal(temp), mode))) {
-                long count = VerifiedCopy.copy(input, output, offset, size, (n, total) -> {
+                // JSch drains write acknowledgements opportunistically. Bound the outstanding writes
+                // even when a fast connection feeds a busy receiver faster than it can write to disk.
+                OutputStream window = new java.io.FilterOutputStream(output) {
+                    private int writes;
+
+                    @Override public void write(byte[] buffer, int start, int length) throws java.io.IOException {
+                        out.write(buffer, start, length);
+                        if (++writes == UPLOAD_ACK_WINDOW) {
+                            out.flush();
+                            writes = 0;
+                        }
+                    }
+                };
+                long count = VerifiedCopy.copy(input, window, offset, size, (n, total) -> {
                     if (progress != null && !progress.onProgress(n, total)) throw new ResumeCancelled();
                 });
                 if (count == offset && progress != null && !progress.onProgress(count, size)) throw transferCancelled(null);

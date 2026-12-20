@@ -7,6 +7,7 @@ const {safeDownloadName} = require('./core.cjs');
 const {OPEN_MODE} = utils.sftp;
 const {O_RDONLY, O_RDWR, O_WRONLY, O_CREAT, O_EXCL, O_APPEND} = fs.constants;
 const openSafety = (fs.constants.O_NOFOLLOW || 0) | (fs.constants.O_NONBLOCK || 0);
+const openModes = OPEN_MODE.READ | OPEN_MODE.WRITE | OPEN_MODE.APPEND | OPEN_MODE.CREAT | OPEN_MODE.TRUNC | OPEN_MODE.EXCL;
 
 function sameFile(current, opened) {
   return current?.isFile() && current.nlink === 1n && current.dev === opened.dev && current.ino === opened.ino;
@@ -110,12 +111,17 @@ function serveFiles(s, share, traffic = () => {}, completed = () => {}, publishe
     const batch = h.entries.slice(h.index, h.index + 100); h.index += batch.length; send(() => s.name(id, batch));
   });
   bind('OPEN', (id, remote, flags, attrs) => {
-    if (!utils.sftp.flagsToString(flags)) throw new Error('BAD_FLAGS');
-    const {full, stat} = share.lookup(remote, Boolean(flags & OPEN_MODE.CREAT));
+    const reading = Boolean(flags & OPEN_MODE.READ);
+    const writing = Boolean(flags & OPEN_MODE.WRITE);
+    const creating = Boolean(flags & OPEN_MODE.CREAT);
+    if ((flags & ~openModes) || (!reading && !writing) ||
+        (!writing && (flags & (OPEN_MODE.APPEND | OPEN_MODE.TRUNC))) ||
+        (!creating && (flags & OPEN_MODE.EXCL))) throw new Error('BAD_FLAGS');
+    const {full, stat} = share.lookup(remote, creating);
     if (full === share.root || (stat && !stat.isFile())) throw new Error('SHARE_DENIED');
     if (stat && (flags & OPEN_MODE.EXCL)) throw new Error('DEST_EXISTS');
     if (handles.size >= 128) throw new Error('HANDLE_LIMIT');
-    const access = flags & OPEN_MODE.WRITE ? (flags & OPEN_MODE.READ ? O_RDWR : O_WRONLY) : O_RDONLY;
+    const access = writing ? (reading ? O_RDWR : O_WRONLY) : O_RDONLY;
     const createFlags = stat ? 0 : O_CREAT | O_EXCL;
     const append = flags & OPEN_MODE.APPEND ? O_APPEND : 0;
     // Validate the opened object before truncating a pre-existing file.

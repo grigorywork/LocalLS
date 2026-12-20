@@ -12,8 +12,8 @@ import java.util.*;
 final class DocumentFiles {
     static final String DIRECTORY=DocumentsContract.Document.MIME_TYPE_DIR;
     static final class Entry {
-        final Uri uri;final String name,mime;final long size;final boolean directory;
-        Entry(Uri u,String n,String m,long s){uri=u;name=TransferPaths.name(n);mime=m;size=Math.max(0,s);directory=DIRECTORY.equals(m);}
+        final Uri uri;final String name,mime;final long size;final boolean directory,sizeKnown;
+        Entry(Uri u,String n,String m,long s){uri=u;name=TransferPaths.name(n);mime=m;size=Math.max(0,s);directory=DIRECTORY.equals(m);sizeKnown=s>=0;}
     }
     static Uri root(Uri tree){return DocumentsContract.buildDocumentUriUsingTree(tree,DocumentsContract.getTreeDocumentId(tree));}
     private static Cursor query(Context c,Uri uri,String[] columns){
@@ -24,7 +24,7 @@ final class DocumentFiles {
         try(Cursor x=query(c,uri,new String[]{OpenableColumns.DISPLAY_NAME,OpenableColumns.SIZE})) {
             if(x==null || !x.moveToFirst())throw new IOException(AppText.tr("Документ недоступен"));
             String mime=c.getContentResolver().getType(uri);
-            return new Entry(uri,x.getString(0),mime==null?"application/octet-stream":mime,x.isNull(1)?0:x.getLong(1));
+            return new Entry(uri,x.getString(0),mime==null?"application/octet-stream":mime,x.isNull(1)?-1:x.getLong(1));
         }
     }
     static List<Entry> children(Context c,Uri folder)throws IOException {
@@ -36,7 +36,7 @@ final class DocumentFiles {
             if(extras!=null && extras.getBoolean(DocumentsContract.EXTRA_LOADING,false))throw new IOException(AppText.tr("Папка ещё загружается. Обнови список позже"));
             if(extras!=null && extras.get(DocumentsContract.EXTRA_ERROR)!=null)throw new IOException(AppText.tr("Не удалось получить полный список папки"));
             while(x.moveToNext()) {if(out.size()>=10000)throw new IOException(AppText.tr("В папке больше 10000 элементов"));
-                out.add(new Entry(DocumentsContract.buildDocumentUriUsingTree(folder,x.getString(0)),x.getString(1),x.getString(2),x.isNull(3)?0:x.getLong(3)));}
+                out.add(new Entry(DocumentsContract.buildDocumentUriUsingTree(folder,x.getString(0)),x.getString(1),x.getString(2),x.isNull(3)?-1:x.getLong(3)));}
         }
         out.sort((a,b)->a.directory!=b.directory?(a.directory?-1:1):a.name.compareToIgnoreCase(b.name));return out;
     }

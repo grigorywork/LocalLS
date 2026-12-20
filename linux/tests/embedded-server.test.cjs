@@ -152,3 +152,18 @@ test('Authenticated Windows metadata explicitly identifies the peer as a PC', as
     assert.equal(fields[6], 'pc'); assert.equal(fields[7], '');
   } finally { client.disconnect(); await f.close(); }
 });
+
+test('the built-in SFTP server supports resuming an existing regular file without truncating it', async () => {
+  const key = identity(), f = await setup([{...publicIdentity(key.publicKey), key: undefined}]), client = new Server();
+  try {
+    const code = f.offer(), remote = '/partial.bin';
+    const prefix = Buffer.from('retained bytes'), remainder = Buffer.from(' plus the rest');
+    fs.writeFileSync(path.join(f.root, 'partial.bin'), prefix);
+    await client.connect({...code, folder: '/'}, {method: 'key', privateKey: key.privateKey}, code.pin);
+    const {WRITE, CREAT} = utils.sftp.OPEN_MODE;
+    const handle = await call(client.sftp, 'open', remote, WRITE | CREAT, 0o600);
+    try { await call(client.sftp, 'write', handle, remainder, 0, remainder.length, prefix.length); }
+    finally { await call(client.sftp, 'close', handle); }
+    assert.deepEqual(fs.readFileSync(path.join(f.root, 'partial.bin')), Buffer.concat([prefix, remainder]));
+  } finally { client.disconnect(); await f.close(); }
+});

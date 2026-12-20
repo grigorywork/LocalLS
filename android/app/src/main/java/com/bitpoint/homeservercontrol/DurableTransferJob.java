@@ -73,21 +73,12 @@ final class DurableTransferJob {
         List<FileNodes.Node> out=new ArrayList<>();for(int n=0;n<snapshot.length();n++)out.add(FileNodes.Node.from(TransferJournal.bundle(snapshot.getJSONObject(n))));return out;
     }
     private long prepare(FileNodes.Node source,int depth)throws Exception{
-        visit(depth);if(TransferPaths.temporary(source.name))throw new IOException(AppText.tr("Файл ещё не опубликован"));JSONObject item=journal.item(id,TransferJournal.key(source));if(item.optBoolean("done"))return 0;
+        visit(depth);if(TransferPaths.temporary(source.name))throw new IOException(AppText.tr("Файл ещё не опубликован"));
+        String key=TransferJournal.key(source);JSONObject item=journal.item(id,key);if(item.optBoolean("done"))return 0;
         if(source.directory){long bytes=0;for(FileNodes.Node child:children(source))bytes=Math.addExact(bytes,prepare(child,depth+1));return bytes;}
-        long size=source.size;String stamp;
-        if("share".equals(source.kind)){
-            File f=SharedFolderAccess.within(EmbeddedServerService.share(context),new File(EmbeddedServerService.share(context),TransferPaths.relative(source.path)));
-            if(!f.isFile())throw new FileNotFoundException(AppText.tr("Исходный файл недоступен"));size=f.length();stamp=size+":"+f.lastModified();
-        }else if("outbox".equals(source.kind)){File f=ShareOutbox.file(context,source.path);if(!f.isFile())throw new FileNotFoundException();size=f.length();stamp=size+":"+f.lastModified();}
-        else if("remote".equals(source.kind)){RemoteEntry e=remote.entry(source.path);if(e==null||e.directory)throw new IOException(AppText.tr("Исходный файл недоступен"));size=e.size;stamp=remote.identity(source.path);}
-        else{DocumentFiles.Entry e=DocumentFiles.info(context,Uri.parse(source.path));size=e.size>0?e.size:-1;stamp=String.valueOf(size);}
-        if((source.size>0&&size>=0&&source.size!=size)||(item.has("stamp")&&!item.getString("stamp").equals(stamp)))throw new IOException(AppText.tr("Исходный файл изменился. Создай новое задание"));
-        item.put("stamp",stamp).put("size",size);String key=TransferJournal.key(source);journal.item(id,key,item);
         if(item.optBoolean("publishing")&&item.has("sha256")){
             if("upload".equals(action)&&item.has("targetPath")){
-                RemoteEntry ready=remote.entry(item.getString("targetPath"));
-                if(ready!=null&&!ready.directory&&item.getString("sha256").equals(remote.checksum(ready.path))){remote.recoverPublished(ready.path,".localls-upload-"+id+"-"+key+".part",item.getString("sha256"));done(key,item,AppText.tr("Скопировано"));return 0;}
+                if(remote.recoverPublished(item.getString("targetPath"),uploadPart(key),item.getString("sha256"))){done(key,item,AppText.tr("Скопировано"));return 0;}
             }else if(item.has("output")){
                 JSONObject saved=item.getJSONObject("output");FileNodes.Node at=FileNodes.Node.from(TransferJournal.bundle(saved.getJSONObject("parent")));
                 FileNodes.Node ready=TransferOutput.find(context,at,item.getString("targetName"));
@@ -96,8 +87,19 @@ final class DurableTransferJob {
                 }
             }
         }
+        long size=source.size;String stamp;
+        if("share".equals(source.kind)){
+            File f=SharedFolderAccess.within(EmbeddedServerService.share(context),new File(EmbeddedServerService.share(context),TransferPaths.relative(source.path)));
+            if(!f.isFile())throw new FileNotFoundException(AppText.tr("Исходный файл недоступен"));size=f.length();stamp=size+":"+f.lastModified();
+        }else if("outbox".equals(source.kind)){File f=ShareOutbox.file(context,source.path);if(!f.isFile())throw new FileNotFoundException();size=f.length();stamp=size+":"+f.lastModified();}
+        else if("remote".equals(source.kind)){RemoteEntry e=remote.entry(source.path);if(e==null||e.directory)throw new IOException(AppText.tr("Исходный файл недоступен"));size=e.size;stamp=remote.identity(source.path);}
+        else{DocumentFiles.Entry e=DocumentFiles.info(context,Uri.parse(source.path));size=e.sizeKnown?e.size:-1;stamp=String.valueOf(size);}
+        // Earlier journals used -1 for both empty documents and an unknown size.
+        boolean legacyEmpty="doc".equals(source.kind)&&size==0&&"-1".equals(item.optString("stamp"));
+        if((source.size>0&&size>=0&&source.size!=size)||(item.has("stamp")&&!legacyEmpty&&!item.getString("stamp").equals(stamp)))throw new IOException(AppText.tr("Исходный файл изменился. Создай новое задание"));
+        item.put("stamp",stamp).put("size",size);journal.item(id,key,item);
         long retained=0;
-        if("upload".equals(action)&&item.has("targetPath")){RemoteEntry part=remote.entry(SftpClient.join(SftpClient.parent(item.getString("targetPath")),".localls-upload-"+id+"-"+key+".part"));if(part!=null&&!part.directory)retained=part.size;}
+        if("upload".equals(action)&&item.has("targetPath")){RemoteEntry part=remote.entry(SftpClient.join(SftpClient.parent(item.getString("targetPath")),uploadPart(key)));if(part!=null&&!part.directory)retained=part.size;}
         else retained=journal.partial(id,key).length();
         largest=Math.max(largest,Math.max(0,size-retained));return "upload".equals(action)?Math.max(0,size-retained):Math.max(0,size);
     }
@@ -168,16 +170,17 @@ final class DurableTransferJob {
             item.put("targetPath",target);journal.item(id,key,item);
         }
         RemoteEntry existing=remote.entry(target);
-        if(existing!=null&&item.optBoolean("publishing")&&item.has("sha256")&&item.getString("sha256").equals(remote.checksum(target))){done(key,item,AppText.tr("Скопировано"));return;}
+        if(existing!=null&&item.optBoolean("publishing")&&item.has("sha256")&&remote.recoverPublished(target,uploadPart(key),item.getString("sha256"))){done(key,item,AppText.tr("Скопировано"));return;}
         if(existing!=null&&!TransferJournal.REPLACE.equals(policy))throw new IOException(AppText.tr("Имя назначения занято другой передачей"));
         try(InputStream in=FileNodes.open(context,source)){
             remote.writeResumable(parent,source.name,in,item.getLong("size"),this::remoteProgress,
-                    ".localls-upload-"+id+"-"+key+".part",target,policy,verify,(path,hash)->{
+                    uploadPart(key),target,policy,verify,(path,hash)->{
                         check.run();unchanged(source,item);item.put("sha256",hash).put("publishing",true);journal.item(id,key,item);
                     });
         }
         done(key,item,verify?AppText.tr("SHA-256 проверен"):AppText.tr("Скопировано"));
     }
+    private String uploadPart(String key){return ".localls-upload-"+id+"-"+key+".part";}
     private void report(long n,long total){try{check.run();progress.update(n,total);}catch(IOException e){throw new Cancelled(e);}}
     private void unchanged(FileNodes.Node source,JSONObject item)throws Exception{
         if("share".equals(source.kind)){File root=EmbeddedServerService.share(context);File f=SharedFolderAccess.within(root,new File(root,TransferPaths.relative(source.path)));if(!f.isFile()||!(f.length()+":"+f.lastModified()).equals(item.getString("stamp")))throw new IOException(AppText.tr("Исходный файл изменился во время передачи"));}

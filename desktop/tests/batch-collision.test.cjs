@@ -77,3 +77,28 @@ test('failure to persist a download queue rolls back newly planned directories',
     await h.close();
   }
 });
+
+test('Windows download planning separates case-only collisions in files and nested folders', async () => {
+ const folder = fs.mkdtempSync(path.join(os.tmpdir(), 'localls-case-download-'));
+ const directories = new Map([
+  ['/tree', ['Parts', 'parts', 'Index.txt', 'index.txt']],
+  ['/tree/Parts', ['same.txt']],
+  ['/tree/parts', ['same.txt']],
+ ]);
+ const attrs = remote => ({isSymbolicLink: () => false, isDirectory: () => directories.has(remote), isFile: () => !directories.has(remote), size: 7, mtime: 123});
+ const sftp = {
+  lstat: (remote, callback) => callback(null, attrs(remote)),
+  readdir: (remote, callback) => callback(null, directories.get(remote).map(filename => ({filename}))),
+ };
+ try {
+  const longName = 'z'.repeat(251) + '.txt';
+  const jobs = await planDownload({files:['/Top.txt','/top.txt','/tree','/'+longName,'/'+longName.toUpperCase()], folder, sftp});
+  const relative = jobs.map(job => path.relative(folder,job.local));
+  assert.equal(jobs.length,8);
+  assert.equal(new Set(relative.map(file => file.toUpperCase())).size,jobs.length);
+  assert.ok(relative.every(file => path.basename(file).length <= 255));
+  assert.ok(relative.includes('top (1).txt'));
+  assert.ok(relative.includes(path.join('tree','parts (1)','same.txt')));
+  assert.ok(relative.includes(path.join('tree','index (1).txt')));
+ } finally { fs.rmSync(folder,{recursive:true,force:true}); }
+});

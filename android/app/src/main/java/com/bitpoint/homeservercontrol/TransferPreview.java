@@ -30,7 +30,7 @@ final class TransferPreview {
             long size=source.size;files++;
             if("share".equals(source.kind)){File root=EmbeddedServerService.share(context);File f=SharedFolderAccess.within(root,new File(root,TransferPaths.relative(source.path)));if(!f.isFile())throw new IOException(AppText.tr("Исходный файл недоступен"));size=f.length();}
             else if("remote".equals(source.kind)){RemoteEntry e=remote.entry(source.path);if(e==null||e.directory)throw new IOException(AppText.tr("Исходный файл недоступен"));size=e.size;}
-            else{size=DocumentFiles.info(context,android.net.Uri.parse(source.path)).size;if(size==0)unknown=true;}
+            else{DocumentFiles.Entry file=DocumentFiles.info(context,android.net.Uri.parse(source.path));size=file.size;if(!file.sizeKnown)unknown=true;}
             bytes=Math.addExact(bytes,Math.max(0,size));
         }
     }

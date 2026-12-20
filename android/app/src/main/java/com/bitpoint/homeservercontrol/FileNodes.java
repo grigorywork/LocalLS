@@ -37,7 +37,8 @@ final class FileNodes {
         String tree=p.getString(BROWSE_TREE,"");
         return tree.isEmpty()?downloadsRoot():new Node("doc",DocumentFiles.root(Uri.parse(tree)).toString(),p.getString(BROWSE_NAME,AppText.tr("Папка телефона")),true,0);
     }
-    static Node document(Context c,Uri uri)throws IOException{DocumentFiles.Entry e=DocumentFiles.info(c,uri);return new Node("doc",uri.toString(),e.name,e.directory,e.size);}
+    static Node document(Context c,Uri uri)throws IOException{return document(DocumentFiles.info(c,uri));}
+    static Node document(DocumentFiles.Entry e){return new Node("doc",e.uri.toString(),e.name,e.directory,e.size);}
     static List<Node> children(Context c,Node folder)throws Exception {
         ArrayList<Node> out=new ArrayList<>();
         if("share".equals(folder.kind)){
@@ -47,7 +48,7 @@ final class FileNodes {
             File[] found=dir.listFiles();if(found==null)throw new IOException(AppText.tr("Папка удалена или недоступна"));
             for(File f:found){try{SharedFolderAccess.within(root,f);String relative=folder.path.isEmpty()?f.getName():folder.path+"/"+f.getName();
                 if(!TransferPaths.temporary(relative))out.add(new Node("share",relative,TransferPaths.name(f.getName()),f.isDirectory(),f.length()));}catch(IOException ignored){}}
-        }else if("doc".equals(folder.kind))for(DocumentFiles.Entry e:DocumentFiles.children(c,Uri.parse(folder.path))){if(!TransferPaths.temporary(e.name))out.add(new Node("doc",e.uri.toString(),e.name,e.directory,e.size));}
+        }else if("doc".equals(folder.kind))for(DocumentFiles.Entry e:DocumentFiles.children(c,Uri.parse(folder.path))){if(!TransferPaths.temporary(e.name))out.add(document(e));}
         else if("downloads".equals(folder.kind)){
             if(Build.VERSION.SDK_INT<29)return out;
             String base=Environment.DIRECTORY_DOWNLOADS+"/LocalLS/"+folder.path;

@@ -214,3 +214,43 @@ for (const direction of ['upload','download']) {
   }
  });
 }
+
+for (const changed of [false, true]) {
+ test('ordinary upload retry checks published contents after losing the rename reply, modified destination '+changed, async () => {
+  const {f,server,local,identity}=await connect();
+  const source=path.join(local,'source.bin'), target=path.join(f.root,'published.bin'), remote='/published.bin';
+  const expected=Buffer.alloc(262179,19), different=Buffer.alloc(expected.length,20);
+  try {
+   fs.writeFileSync(source,expected);
+   let checkpoint;
+   const queue=new Transfers(server);
+   queue.beforeEnqueue=items=>{checkpoint=JSON.stringify(items);};
+   const channel=server.sftp, rename=channel.rename.bind(channel);
+   channel.rename=(from,to,callback)=>rename(from,to,(error,result)=>{
+    if(!error&&to===remote){server.client.destroy();return;}
+    callback(error,result);
+   });
+   const finish=idle(queue);
+   const [id]=queue.add([{direction:'upload',local:source,remote,binding:f.fingerprint}]);
+   await bounded(finish);
+   assert.equal(queue.items[0].state,'failed');
+   assert.deepEqual(fs.readFileSync(target),expected);
+   fs.unlinkSync(source);
+   if(changed)fs.writeFileSync(target,different);
+
+   await server.connect(f.profile,{method:'key',privateKey:identity.privateKey},f.fingerprint);
+   const recovered=new Transfers(server);
+   recovered.restore(JSON.parse(checkpoint));
+   const settled=idle(recovered);
+   const [retry]=recovered.retry(id,f.fingerprint);
+   await bounded(settled);
+   const job=recovered.items.find(item=>item.id===retry);
+   assert.equal(job.state,changed?'failed':'completed',job.error);
+   assert.deepEqual(fs.readFileSync(target),changed?different:expected);
+  } finally {
+   server.disconnect();
+   await f.close();
+   fs.rmSync(local,{recursive:true,force:true});
+  }
+ });
+}
