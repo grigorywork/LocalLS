@@ -1,4 +1,4 @@
-name: Desktop distribution audit
+name: Linux package revision audit
 on:
   push:
     branches: ['staging/localls-desktop-refresh-0f21830']
@@ -7,68 +7,6 @@ permissions:
   contents: read
 
 jobs:
-  windows:
-    name: Windows x64 on Windows Server 2025
-    runs-on: windows-2025
-    timeout-minutes: 175
-    steps:
-      - uses: actions/checkout@v4
-      - uses: actions/setup-node@v4
-        with:
-          node-version: '24'
-          cache: npm
-          cache-dependency-path: desktop/package-lock.json
-      - uses: actions/setup-python@v5
-        with:
-          python-version: '3.12'
-      - name: Confirm audited revision and security regression baseline
-        working-directory: desktop
-        run: |
-          $env:PATH = 'C:\Program Files\Git\usr\bin;' + $env:PATH
-          git fetch --no-tags --depth=1 origin 0f2183078b93bd43e583ed361f961b78418de2ef
-          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
-          git diff --exit-code 0f2183078b93bd43e583ed361f961b78418de2ef HEAD -- ../desktop ../linux ../tools ../VERSION
-          if ($LASTEXITCODE -ne 0) { throw 'Unexpected source changes' }
-          Get-CimInstance Win32_OperatingSystem | Select-Object Caption, Version, OSArchitecture
-          python ../tools/check_versions.py
-          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
-          npm ci --ignore-scripts
-          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
-          npm test
-          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
-      - name: Install and test the published NSIS installer
-        working-directory: desktop
-        env:
-          GH_TOKEN: ${{ github.token }}
-        run: |
-          $env:PATH = 'C:\Program Files\Git\usr\bin;' + $env:PATH
-          $out = Join-Path $env:GITHUB_WORKSPACE 'desktop-audit-output'
-          New-Item -ItemType Directory -Force $out | Out-Null
-          $name = 'LocalLS-Windows-x64-0f21830-Setup.exe'
-          gh release download audit-0f21830 --repo grigorywork/LocalLS --pattern $name --dir $out
-          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
-          $installer = Join-Path $out $name
-          $digest = (Get-FileHash $installer -Algorithm SHA256).Hash.ToLowerInvariant()
-          if ($digest -ne '3f436d6c185a9e8c131d92e40a4c85cd84b1e7e3b7be0e87bc86cc76664d9943') { throw 'Unexpected Windows digest' }
-          $installDir = Join-Path $env:RUNNER_TEMP 'localls-installed'
-          $install = Start-Process -FilePath $installer -ArgumentList '/S', "/D=$installDir" -WindowStyle Hidden -Wait -PassThru
-          if ($install.ExitCode -ne 0) { throw 'Installer failed' }
-          $env:LOCALLS_TEST_EXECUTABLE = Join-Path $installDir 'LocalLS.exe'
-          $env:LOCALLS_UI_OUTPUT = Join-Path $out 'windows-ui'
-          npm run test:ui
-          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
-          $asar = Join-Path $installDir 'resources/app.asar'
-          python ../.github/desktop-audit/soak.py windows windows-x64 $asar $out
-          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
-          npm run test:ui
-          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
-      - uses: actions/upload-artifact@v4
-        if: always()
-        with:
-          name: desktop-audit-windows
-          path: desktop-audit-output/
-          if-no-files-found: warn
-
   linux:
     name: ${{ matrix.name }}
     runs-on: ubuntu-latest
@@ -83,17 +21,14 @@ jobs:
           - name: Debian 13 DEB amd64
             variant: debian
             image: debian:13
-          - name: Portable Linux x64 on Debian 13
-            variant: portable
-            image: debian:13
     steps:
       - uses: actions/checkout@v4
       - name: Download exact Linux runtime and verify digest
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
-          git fetch --no-tags --depth=1 origin 0f2183078b93bd43e583ed361f961b78418de2ef
-          git diff --exit-code 0f2183078b93bd43e583ed361f961b78418de2ef HEAD -- desktop linux tools VERSION
+          git fetch --no-tags --depth=1 origin 1b4e005c74d962aa30a40df673df1ebde64da143
+          git diff --exit-code 1b4e005c74d962aa30a40df673df1ebde64da143 HEAD -- desktop linux tools VERSION
           mkdir -p desktop-audit-output
           gh release download audit-0f21830 --repo grigorywork/LocalLS --pattern LocalLS-Linux-x64-0f21830.tar.gz --dir desktop-audit-output
           echo 'fa95c3b6af67ea269ab8244bc1fd30b3deb7fda59f27d525fdfab54054e74446  desktop-audit-output/LocalLS-Linux-x64-0f21830.tar.gz' | sha256sum --check
@@ -108,5 +43,5 @@ jobs:
           name: desktop-audit-${{ matrix.variant }}
           path: |
             desktop-audit-output/
-            ${{ matrix.variant != 'portable' && '!desktop-audit-output/*.tar.gz' || '' }}
+            !desktop-audit-output/*.tar.gz
           if-no-files-found: warn

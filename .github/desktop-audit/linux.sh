@@ -35,9 +35,11 @@ case "$variant" in
     cp tools/localls.desktop assets/icon.png "$work/payload/"
     tar -C "$work/payload" -czf "$rpm_top/SOURCES/localls-payload.tar.gz" .
     rpmbuild -bb --define "_topdir $rpm_top" tools/localls.spec
-    rpm="$out/LocalLS-Fedora-x64-0f21830.rpm"
+    rpm="$out/LocalLS-Fedora-x64-1b4e005.rpm"
     cp "$rpm_top"/RPMS/x86_64/localls-*.rpm "$rpm"
     rpm -K "$rpm"
+    test "$(rpm -qp --qf '%{VERSION}-%{RELEASE}' "$rpm")" = 1.45.0-2
+    sha256sum "$rpm"
     dnf -y install "$rpm"
     node tools/verify-package.cjs "$rpm"
     installed=/opt/localls
@@ -46,8 +48,10 @@ case "$variant" in
     mv "$bundle" node_modules/electron/dist
     mv node_modules/electron/dist/localls node_modules/electron/dist/electron
     node tools/build-deb.cjs node_modules/electron/dist/resources/app.asar "$work/deb"
-    deb="$out/LocalLS-Debian13-amd64-0f21830.deb"
+    deb="$out/LocalLS-Debian13-amd64-1b4e005.deb"
     cp "$work"/deb/LocalLS-*.deb "$deb"
+    dpkg --compare-versions "$(dpkg-deb -f "$deb" Version)" gt 1.45.0
+    sha256sum "$deb"
     DEBIAN_FRONTEND=noninteractive apt-get install -y "$deb"
     node tools/verify-deb.cjs "$deb"
     installed=/opt/localls
