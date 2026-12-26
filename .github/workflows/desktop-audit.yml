@@ -1,0 +1,55 @@
+name: Linux distribution audit
+on:
+  push:
+    branches: ['staging/localls-desktop-refresh-verified']
+    paths: ['.github/workflows/desktop-audit.yml', '.github/desktop-audit/**']
+permissions:
+  contents: read
+
+jobs:
+  linux:
+    name: ${{ matrix.name }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 175
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - name: Fedora 44 RPM x86_64
+            variant: fedora
+            image: fedora:44
+          - name: Debian 13 DEB amd64
+            variant: debian
+            image: debian:13
+          - name: Portable Linux x64 on Debian 13
+            variant: portable
+            image: debian:13
+    steps:
+      - uses: actions/checkout@v4
+      - name: Download exact Linux runtime and verify digest
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          git fetch --no-tags --depth=1 origin adff5b4c9b396ddbcef3c915fe51d63f026e6b8a
+          git diff --exit-code adff5b4c9b396ddbcef3c915fe51d63f026e6b8a HEAD -- desktop linux tools VERSION
+          mkdir -p desktop-audit-output
+          gh release download audit-0f21830 --repo grigorywork/LocalLS --pattern LocalLS-Linux-x64-0f21830.tar.gz --dir desktop-audit-output
+          echo 'fa95c3b6af67ea269ab8244bc1fd30b3deb7fda59f27d525fdfab54054e74446  desktop-audit-output/LocalLS-Linux-x64-0f21830.tar.gz' | sha256sum --check
+      - name: Build, install, and exercise distribution
+        run: |
+          docker run --detach --name localls-audit --shm-size=512m --cap-add=SYS_ADMIN --security-opt=seccomp=unconfined \
+            -v "$PWD:/work" -w /work "${{ matrix.image }}" sleep infinity
+          docker exec localls-audit bash .github/desktop-audit/linux.sh "${{ matrix.variant }}" prepare
+      - name: Run packaged transfers for two hours
+        run: docker exec localls-audit bash .github/desktop-audit/linux.sh "${{ matrix.variant }}" soak
+      - name: Stop temporary test environment
+        if: always()
+        run: docker rm -f localls-audit || true
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: desktop-audit-${{ matrix.variant }}
+          path: |
+            desktop-audit-output/
+            !desktop-audit-output/*.tar.gz
+          if-no-files-found: warn

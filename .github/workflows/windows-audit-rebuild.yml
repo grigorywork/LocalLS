@@ -1,0 +1,90 @@
+name: Rebuilt Windows distribution audit
+on:
+  push:
+    branches: ['staging/localls-desktop-refresh-verified']
+    paths: ['.github/workflows/windows-audit-rebuild.yml']
+permissions:
+  contents: read
+
+jobs:
+  windows:
+    name: Windows x64 updated installer on Windows Server 2025
+    runs-on: windows-2025
+    timeout-minutes: 175
+    defaults:
+      run:
+        working-directory: desktop
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '24'
+          cache: npm
+          cache-dependency-path: desktop/package-lock.json
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+      - name: Verify source and build Windows installer
+        run: |
+          $env:PATH = 'C:\Program Files\Git\usr\bin;' + $env:PATH
+          git fetch --no-tags --depth=1 origin adff5b4c9b396ddbcef3c915fe51d63f026e6b8a
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          git diff --exit-code adff5b4c9b396ddbcef3c915fe51d63f026e6b8a HEAD -- ../desktop ../linux ../tools ../VERSION
+          if ($LASTEXITCODE -ne 0) { throw 'Unexpected source changes' }
+          Get-CimInstance Win32_OperatingSystem | Select-Object Caption, Version, OSArchitecture
+          python ../tools/check_versions.py
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          npm ci --ignore-scripts
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          node -e "require('node:assert/strict').equal(require('./node_modules/cross-spawn/package.json').version, '7.1.2')"
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          npm test
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          npm run build:win
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          $installer = (Get-ChildItem artifacts -Recurse -Filter 'LocalLS-*-Windows-x64-Setup.exe' | Select-Object -First 1).FullName
+          if (-not $installer) { throw 'Installer not found' }
+          node tools/verify-package.cjs "$installer"
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          $out = Join-Path $env:GITHUB_WORKSPACE 'desktop-audit-rebuild'
+          New-Item -ItemType Directory -Force $out | Out-Null
+          Copy-Item $installer (Join-Path $out 'LocalLS-Windows-x64-adff5b4-Setup.exe')
+      - name: Install and exercise updated application
+        run: |
+          $env:PATH = 'C:\Program Files\Git\usr\bin;' + $env:PATH
+          $out = Join-Path $env:GITHUB_WORKSPACE 'desktop-audit-rebuild'
+          $installer = Join-Path $out 'LocalLS-Windows-x64-adff5b4-Setup.exe'
+          Get-FileHash $installer -Algorithm SHA256
+          $installDir = Join-Path $env:RUNNER_TEMP 'localls-installed'
+          $install = Start-Process -FilePath $installer -ArgumentList '/S', "/D=$installDir" -WindowStyle Hidden -Wait -PassThru
+          if ($install.ExitCode -ne 0) { throw 'Installer failed' }
+          $env:LOCALLS_TEST_EXECUTABLE = Join-Path $installDir 'LocalLS.exe'
+          $env:LOCALLS_UI_OUTPUT = Join-Path $out 'windows-ui'
+          npm run test:ui
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          $asar = Join-Path $installDir 'resources/app.asar'
+          $env:LOCALLS_AUDIT_LARGE_MIB = '1024'
+          node ../.github/desktop-audit/transfer.cjs desktop $asar 0
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+      - name: Exercise packaged transfers for two hours
+        env:
+          LOCALLS_AUDIT_LARGE_MIB: '64'
+        run: |
+          $env:PATH = 'C:\Program Files\Git\usr\bin;' + $env:PATH
+          $out = Join-Path $env:GITHUB_WORKSPACE 'desktop-audit-rebuild'
+          $installDir = Join-Path $env:RUNNER_TEMP 'localls-installed'
+          $asar = Join-Path $installDir 'resources/app.asar'
+          python ../.github/desktop-audit/soak.py windows windows-x64 $asar $out
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          $env:LOCALLS_TEST_EXECUTABLE = Join-Path $installDir 'LocalLS.exe'
+          $env:LOCALLS_UI_OUTPUT = Join-Path $out 'windows-ui-final'
+          npm run test:ui
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: desktop-audit-windows-rebuild
+          path: |
+            desktop-audit-rebuild/
+            desktop/artifacts/**/VERIFICATION.json
+          if-no-files-found: warn
