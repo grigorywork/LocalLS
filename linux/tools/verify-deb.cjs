@@ -2,7 +2,12 @@
 const fs=require('node:fs'),path=require('node:path'),assert=require('node:assert/strict'),asar=require('@electron/asar');
 const {execFileSync}=require('node:child_process'),root=path.resolve(__dirname,'..'),deb=path.resolve(process.argv[2]),app='/opt/localls',archive=app+'/resources/app.asar',version=require('../release.json').version;
 const run=(cmd,args)=>execFileSync(cmd,args,{encoding:'utf8'}).trim();
-assert.equal(run('dpkg-deb',['-f',deb,'Package']),'localls');assert.equal(run('dpkg-deb',['-f',deb,'Version']),version);assert.equal(run('dpkg-deb',['-f',deb,'Architecture']),'amd64');
+const packageVersion=run('dpkg-deb',['-f',deb,'Version']);
+assert.equal(packageVersion.slice(0,packageVersion.lastIndexOf('-')),version);
+assert.match(packageVersion.slice(packageVersion.lastIndexOf('-')+1),/^[1-9]\d*$/);
+assert.equal(run('dpkg-deb',['-f',deb,'Package']),'localls');assert.equal(run('dpkg-deb',['-f',deb,'Architecture']),'amd64');
+assert.equal(run('dpkg-query',['-W','-f=${Version}','localls']),packageVersion);
+
 assert.equal(run('dpkg-query',['-W','-f=${Status}','localls']),'install ok installed');assert.equal(run('dpkg',['-V','localls']),'');
 const names=execFileSync('dpkg-deb',['--ctrl-tarfile',deb]);const controls=execFileSync('tar',['-tf','-'],{input:names,encoding:'utf8'});
 assert.ok(!/(?:preinst|postinst|prerm|postrm|triggers)/.test(controls));assert.ok(controls.includes('md5sums'));
