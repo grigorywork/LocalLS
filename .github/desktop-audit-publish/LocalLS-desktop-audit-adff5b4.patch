@@ -1,0 +1,154 @@
+diff --git a/.github/workflows/clients.yml b/.github/workflows/clients.yml
+index d55052b..375bff9 100644
+--- a/.github/workflows/clients.yml
++++ b/.github/workflows/clients.yml
+@@ -78,7 +78,9 @@ jobs:
+           if-no-files-found: error
+   fedora:
+     runs-on: ubuntu-latest
+-    container: fedora:44
++    container:
++      image: fedora:44
++      options: --shm-size=512m --cap-add=SYS_ADMIN --security-opt=seccomp=unconfined
+     defaults:
+       run:
+         working-directory: linux
+@@ -86,7 +88,7 @@ jobs:
+       - name: Install Fedora build and runtime tools
+         working-directory: /
+         run: |
+-          dnf -y install nodejs npm git python3 openssl rpm-build gtk3 nss alsa-lib libXScrnSaver libXtst libsecret at-spi2-atk mesa-libgbm xorg-x11-server-Xvfb dbus-daemon dbus-tools openssh-server polkit desktop-file-utils openbox tar xz unzip liberation-sans-fonts
++          dnf -y install nodejs npm git python3 openssl rpm-build gtk3 nss alsa-lib libXScrnSaver libXtst libsecret at-spi2-atk mesa-libgbm xorg-x11-server-Xvfb dbus-daemon dbus-tools gnome-keyring openssh-clients openssh-server polkit desktop-file-utils openbox tar xz unzip liberation-sans-fonts ffmpeg-free
+       - uses: actions/checkout@v4
+       - name: Validate common version and install dependencies
+         run: |
+@@ -107,14 +109,15 @@ jobs:
+             # Exercise the installed RPM as an ordinary user and keep the GUI logs.
+             useradd --create-home --shell /bin/bash localls-ui
+             chown -R localls-ui:localls-ui artifacts
++            install -d -m 1777 /tmp/.X11-unix
+             install -d -o localls-ui -g localls-ui /tmp/localls-gui
+             runuser -u localls-ui -- env \
+               LOCALLS_RUN_OUTPUT=/tmp/localls-gui \
+               LOCALLS_TEST_EXECUTABLE=/opt/localls/localls \
+-              LOCALLS_UI_NO_SANDBOX=1 \
+               bash tools/run-ui-fedora.sh
+-            mkdir -p "artifacts/gui-$(date -u +%Y%m%dT%H%M%SZ)"
+-            cp -a /tmp/localls-gui/. "artifacts/gui-$(date -u +%Y%m%dT%H%M%SZ)/"
++            task_gui_output="artifacts/gui-$(date -u +%Y%m%dT%H%M%SZ)"
++            mkdir -p "$task_gui_output"
++            cp -a /tmp/localls-gui/. "$task_gui_output/"
+           else
+             LOCALLS_TEST_EXECUTABLE=/opt/localls/localls bash tools/run-ui-fedora.sh
+           fi
+diff --git a/desktop/package-lock.json b/desktop/package-lock.json
+index ee4b722..d53c65b 100644
+--- a/desktop/package-lock.json
++++ b/desktop/package-lock.json
+@@ -1485,9 +1485,9 @@
+       "peer": true
+     },
+     "node_modules/cross-spawn": {
+-      "version": "7.0.6",
+-      "resolved": "https://registry.npmjs.org/cross-spawn/-/cross-spawn-7.0.6.tgz",
+-      "integrity": "sha512-uV2QOWP2nWzsy2aMp8aRibhi9dlzF5Hgh5SHaB9OiTGEyDTiJJyx0uy51QXdyWbtAHNua4XJzUKca3OzKUd3vA==",
++      "version": "7.1.2",
++      "resolved": "https://registry.npmjs.org/cross-spawn/-/cross-spawn-7.1.2.tgz",
++      "integrity": "sha512-8BPK2r+sKWC8sDinRwLwrFMq2lXTBBwzYYEB9LiCznfMurOi4FOvQflq3XOLGG+HPdMSVpe+k/s96+AtDEOgPg==",
+       "dev": true,
+       "license": "MIT",
+       "dependencies": {
+diff --git a/linux/package-lock.json b/linux/package-lock.json
+index 75ef8ff..d3866f4 100644
+--- a/linux/package-lock.json
++++ b/linux/package-lock.json
+@@ -1484,9 +1484,9 @@
+       "peer": true
+     },
+     "node_modules/cross-spawn": {
+-      "version": "7.0.6",
+-      "resolved": "https://registry.npmjs.org/cross-spawn/-/cross-spawn-7.0.6.tgz",
+-      "integrity": "sha512-uV2QOWP2nWzsy2aMp8aRibhi9dlzF5Hgh5SHaB9OiTGEyDTiJJyx0uy51QXdyWbtAHNua4XJzUKca3OzKUd3vA==",
++      "version": "7.1.2",
++      "resolved": "https://registry.npmjs.org/cross-spawn/-/cross-spawn-7.1.2.tgz",
++      "integrity": "sha512-8BPK2r+sKWC8sDinRwLwrFMq2lXTBBwzYYEB9LiCznfMurOi4FOvQflq3XOLGG+HPdMSVpe+k/s96+AtDEOgPg==",
+       "dev": true,
+       "license": "MIT",
+       "dependencies": {
+diff --git a/linux/tools/build-deb.cjs b/linux/tools/build-deb.cjs
+index 0aacfda..0e74760 100644
+--- a/linux/tools/build-deb.cjs
++++ b/linux/tools/build-deb.cjs
+@@ -4,7 +4,9 @@
+ const fs=require('node:fs'),path=require('node:path'),assert=require('node:assert/strict'),crypto=require('node:crypto');
+ const {execFileSync}=require('node:child_process'),asar=require('@electron/asar');
+ const root=path.resolve(__dirname,'..'),input=path.resolve(process.argv[2]||''),out=path.resolve(process.argv[3]||'');
++const debianRevision='1';
+ const release=JSON.parse(fs.readFileSync(path.join(root,'release.json'))),pkg=JSON.parse(fs.readFileSync(path.join(root,'package.json')));
++const packageVersion=`${pkg.version}-${debianRevision}`;
+ assert.equal(release.version,pkg.version);assert.equal(process.arch,'x64');assert.ok(fs.statSync(input).isFile());
+ assert.ok(!fs.existsSync(out),'Choose a new output directory');fs.mkdirSync(out,{recursive:true});
+ for(const dir of ['src','assets'])for(const name of fs.readdirSync(path.join(root,dir))){
+@@ -23,7 +25,7 @@ const packaged=JSON.parse(fs.readFileSync(path.join(work,'package.json')));packa
+ (async()=>{
+  await asar.createPackage(work,path.join(app,'resources/app.asar'));
+  const put=(rel,text)=>{const p=path.join(stage,rel);fs.mkdirSync(path.dirname(p),{recursive:true});fs.writeFileSync(p,text);};
+- put('DEBIAN/control',`Package: localls\nVersion: ${pkg.version}\nSection: net\nPriority: optional\nArchitecture: amd64\nMaintainer: MSS9LN <localls-archive@localhost>\nDepends: libc6 (>= 2.36), libgtk-3-0t64, libnss3, libasound2t64, libxss1, libxtst6, libsecret-1-0, libgbm1, libatspi2.0-0t64, libdbus-1-3, xdg-utils\nRecommends: gnome-keyring\nDescription: LocalLS SSH/SFTP client and built-in QR server\n File exchange with QR pairing and explicit device approval.\n System OpenSSH, firewall and autostart are not modified.\n`);
++ put('DEBIAN/control',`Package: localls\nVersion: ${packageVersion}\nSection: net\nPriority: optional\nArchitecture: amd64\nMaintainer: MSS9LN <localls-archive@localhost>\nDepends: libc6 (>= 2.36), libgtk-3-0t64, libnss3, libasound2t64, libxss1, libxtst6, libsecret-1-0, libgbm1, libatspi2.0-0t64, libdbus-1-3, xdg-utils\nRecommends: gnome-keyring\nDescription: LocalLS SSH/SFTP client and built-in QR server\n File exchange with QR pairing and explicit device approval.\n System OpenSSH, firewall and autostart are not modified.\n`);
+  put('usr/share/applications/localls.desktop',fs.readFileSync(path.join(root,'tools/localls.desktop'),'utf8'));
+  const icon=path.join(stage,'usr/share/icons/hicolor/256x256/apps/localls.png');fs.mkdirSync(path.dirname(icon),{recursive:true});fs.copyFileSync(path.join(root,'assets/icon.png'),icon);
+  fs.mkdirSync(path.join(stage,'usr/bin'),{recursive:true});fs.symlinkSync('/opt/localls/localls',path.join(stage,'usr/bin/localls'));
+@@ -34,7 +36,7 @@ const packaged=JSON.parse(fs.readFileSync(path.join(work,'package.json')));packa
+  fs.appendFileSync(path.join(stage,'DEBIAN/control'),'Installed-Size: '+Math.ceil(installed/1024)+'\n');
+  const sums=[];function walk(dir){for(const entry of fs.readdirSync(dir,{withFileTypes:true})){const p=path.join(dir,entry.name);if(entry.isDirectory())walk(p);else if(entry.isFile())sums.push(crypto.createHash('md5').update(fs.readFileSync(p)).digest('hex')+'  '+path.relative(stage,p));}}
+  walk(path.join(stage,'opt'));walk(path.join(stage,'usr'));put('DEBIAN/md5sums',sums.join('\n')+'\n');
+- const deb=path.join(out,`LocalLS-${pkg.version}-Debian13-amd64.deb`);
++ const deb=path.join(out,`LocalLS-${packageVersion}-Debian13-amd64.deb`);
+  execFileSync('dpkg-deb',['--root-owner-group','-Zxz','-z6','--build',stage,deb],{stdio:'inherit'});
+  console.log(deb);
+ })().catch(error=>{console.error(error);process.exitCode=1;});
+diff --git a/linux/tools/build-rpm.sh b/linux/tools/build-rpm.sh
+index 99818a9..645a6fa 100755
+--- a/linux/tools/build-rpm.sh
++++ b/linux/tools/build-rpm.sh
+@@ -18,7 +18,8 @@ cp tools/localls.desktop assets/icon.png "$LOCALLS_PAYLOAD/"
+ tar -C "$LOCALLS_PAYLOAD" -czf "$LOCALLS_RPM_TOP/SOURCES/localls-payload.tar.gz" .
+ rpmbuild -bb --define "_topdir $LOCALLS_RPM_TOP" tools/localls.spec
+ LOCALLS_RPM="$LOCALLS_OUT/LocalLS-$LOCALLS_VERSION-Fedora-x86_64.rpm"
+-cp "$LOCALLS_RPM_TOP/RPMS/x86_64/localls-$LOCALLS_VERSION-1.x86_64.rpm" "$LOCALLS_RPM"
++LOCALLS_RPM_FILE=$(rpmspec -q --qf '%{NAME}-%{VERSION}-%{RELEASE}.%{ARCH}.rpm' tools/localls.spec)
++cp "$LOCALLS_RPM_TOP/RPMS/x86_64/$LOCALLS_RPM_FILE" "$LOCALLS_RPM"
+ rpm -K "$LOCALLS_RPM"
+ sha256sum "$LOCALLS_RPM"
+ printf '%s\n' "$LOCALLS_RPM" > "$LOCALLS_OUT/rpm-path.txt"
+diff --git a/linux/tools/localls.spec b/linux/tools/localls.spec
+index 27e36b4..b53138c 100644
+--- a/linux/tools/localls.spec
++++ b/linux/tools/localls.spec
+@@ -4,7 +4,7 @@
+ %global _binary_payload w9.xzdio
+ Name: localls
+ Version: 1.45.0
+-Release: 1
++Release: 2
+ Summary: LocalLS SSH/SFTP client and built-in QR server
+ License: LicenseRef-Proprietary
+ URL: https://github.com/grigorywork/LocalLS
+diff --git a/linux/tools/verify-deb.cjs b/linux/tools/verify-deb.cjs
+index 0464dce..7f7bea1 100644
+--- a/linux/tools/verify-deb.cjs
++++ b/linux/tools/verify-deb.cjs
+@@ -2,7 +2,12 @@
+ const fs=require('node:fs'),path=require('node:path'),assert=require('node:assert/strict'),asar=require('@electron/asar');
+ const {execFileSync}=require('node:child_process'),root=path.resolve(__dirname,'..'),deb=path.resolve(process.argv[2]),app='/opt/localls',archive=app+'/resources/app.asar',version=require('../release.json').version;
+ const run=(cmd,args)=>execFileSync(cmd,args,{encoding:'utf8'}).trim();
+-assert.equal(run('dpkg-deb',['-f',deb,'Package']),'localls');assert.equal(run('dpkg-deb',['-f',deb,'Version']),version);assert.equal(run('dpkg-deb',['-f',deb,'Architecture']),'amd64');
++const packageVersion=run('dpkg-deb',['-f',deb,'Version']);
++assert.equal(packageVersion.slice(0,packageVersion.lastIndexOf('-')),version);
++assert.match(packageVersion.slice(packageVersion.lastIndexOf('-')+1),/^[1-9]\d*$/);
++assert.equal(run('dpkg-deb',['-f',deb,'Package']),'localls');assert.equal(run('dpkg-deb',['-f',deb,'Architecture']),'amd64');
++assert.equal(run('dpkg-query',['-W','-f=${Version}','localls']),packageVersion);
++
+ assert.equal(run('dpkg-query',['-W','-f=${Status}','localls']),'install ok installed');assert.equal(run('dpkg',['-V','localls']),'');
+ const names=execFileSync('dpkg-deb',['--ctrl-tarfile',deb]);const controls=execFileSync('tar',['-tf','-'],{input:names,encoding:'utf8'});
+ assert.ok(!/(?:preinst|postinst|prerm|postrm|triggers)/.test(controls));assert.ok(controls.includes('md5sums'));

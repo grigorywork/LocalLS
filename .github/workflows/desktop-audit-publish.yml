@@ -1,0 +1,19 @@
+name: Publish verified desktop distributions
+on:
+  push:
+    branches: ['staging/localls-desktop-refresh-publish']
+    paths: ['.github/workflows/desktop-audit-publish.yml']
+permissions:
+  actions: read
+  contents: write
+
+jobs:
+  publish:
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v4
+      - name: Verify native audit results, upload and check package digests
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: bash .github/desktop-audit-publish/publish.sh
