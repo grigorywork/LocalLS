@@ -18,7 +18,8 @@ cp tools/localls.desktop assets/icon.png "$LOCALLS_PAYLOAD/"
 tar -C "$LOCALLS_PAYLOAD" -czf "$LOCALLS_RPM_TOP/SOURCES/localls-payload.tar.gz" .
 rpmbuild -bb --define "_topdir $LOCALLS_RPM_TOP" tools/localls.spec
 LOCALLS_RPM="$LOCALLS_OUT/LocalLS-$LOCALLS_VERSION-Fedora-x86_64.rpm"
-cp "$LOCALLS_RPM_TOP/RPMS/x86_64/localls-$LOCALLS_VERSION-1.x86_64.rpm" "$LOCALLS_RPM"
+LOCALLS_RPM_FILE=$(rpmspec -q --qf '%{NAME}-%{VERSION}-%{RELEASE}.%{ARCH}.rpm' tools/localls.spec)
+cp "$LOCALLS_RPM_TOP/RPMS/x86_64/$LOCALLS_RPM_FILE" "$LOCALLS_RPM"
 rpm -K "$LOCALLS_RPM"
 sha256sum "$LOCALLS_RPM"
 printf '%s\n' "$LOCALLS_RPM" > "$LOCALLS_OUT/rpm-path.txt"

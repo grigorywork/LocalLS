@@ -4,7 +4,7 @@
 %global _binary_payload w9.xzdio
 Name: localls
 Version: 1.45.0
-Release: 1
+Release: 2
 Summary: LocalLS SSH/SFTP client and built-in QR server
 License: LicenseRef-Proprietary
 URL: https://github.com/grigorywork/LocalLS
