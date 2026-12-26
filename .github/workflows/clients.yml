@@ -78,7 +78,9 @@ jobs:
           if-no-files-found: error
   fedora:
     runs-on: ubuntu-latest
-    container: fedora:44
+    container:
+      image: fedora:44
+      options: --shm-size=512m --cap-add=SYS_ADMIN --security-opt=seccomp=unconfined
     defaults:
       run:
         working-directory: linux
@@ -86,7 +88,7 @@ jobs:
       - name: Install Fedora build and runtime tools
         working-directory: /
         run: |
-          dnf -y install nodejs npm git python3 openssl rpm-build gtk3 nss alsa-lib libXScrnSaver libXtst libsecret at-spi2-atk mesa-libgbm xorg-x11-server-Xvfb dbus-daemon dbus-tools openssh-server polkit desktop-file-utils openbox tar xz unzip liberation-sans-fonts
+          dnf -y install nodejs npm git python3 openssl rpm-build gtk3 nss alsa-lib libXScrnSaver libXtst libsecret at-spi2-atk mesa-libgbm xorg-x11-server-Xvfb dbus-daemon dbus-tools gnome-keyring openssh-clients openssh-server polkit desktop-file-utils openbox tar xz unzip liberation-sans-fonts ffmpeg-free
       - uses: actions/checkout@v4
       - name: Validate common version and install dependencies
         run: |
@@ -107,14 +109,15 @@ jobs:
             # Exercise the installed RPM as an ordinary user and keep the GUI logs.
             useradd --create-home --shell /bin/bash localls-ui
             chown -R localls-ui:localls-ui artifacts
+            install -d -m 1777 /tmp/.X11-unix
             install -d -o localls-ui -g localls-ui /tmp/localls-gui
             runuser -u localls-ui -- env \
               LOCALLS_RUN_OUTPUT=/tmp/localls-gui \
               LOCALLS_TEST_EXECUTABLE=/opt/localls/localls \
-              LOCALLS_UI_NO_SANDBOX=1 \
               bash tools/run-ui-fedora.sh
-            mkdir -p "artifacts/gui-$(date -u +%Y%m%dT%H%M%SZ)"
-            cp -a /tmp/localls-gui/. "artifacts/gui-$(date -u +%Y%m%dT%H%M%SZ)/"
+            task_gui_output="artifacts/gui-$(date -u +%Y%m%dT%H%M%SZ)"
+            mkdir -p "$task_gui_output"
+            cp -a /tmp/localls-gui/. "$task_gui_output/"
           else
             LOCALLS_TEST_EXECUTABLE=/opt/localls/localls bash tools/run-ui-fedora.sh
           fi
