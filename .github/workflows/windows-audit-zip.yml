@@ -1,0 +1,27 @@
+name: Publish Windows installer ZIP
+on:
+  push:
+    branches: ['staging/localls-windows-zip-adff5b4']
+    paths: ['.github/workflows/windows-audit-zip.yml']
+permissions:
+  contents: write
+jobs:
+  publish:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v4
+      - name: Package the verified Windows installer and verify the release asset
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          repo=grigorywork/LocalLS
+          tag=desktop-audit-adff5b4
+          installer=LocalLS-Windows-x64-adff5b4-Setup.exe
+          archive=LocalLS-Windows-x64-adff5b4.zip
+          gh release download "$tag" -R "$repo" --pattern "$installer" --dir "$RUNNER_TEMP"
+          digest=$(python3 .github/windows-zip/package.py "$RUNNER_TEMP/$installer" "$RUNNER_TEMP/$archive")
+          gh release upload "$tag" -R "$repo" "$RUNNER_TEMP/$archive"
+          remote_digest=$(gh api "repos/$repo/releases/tags/$tag" --jq ".assets[] | select(.name == \"$archive\") | .digest")
+          test "$remote_digest" = "sha256:$digest"
+          echo "$digest  $archive"
